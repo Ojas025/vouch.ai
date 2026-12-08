@@ -54,6 +54,7 @@ dependencies = [
     "python-frontmatter>=1.3.0",
     "redis>=8.1.0",
     "requests>=2.34.2",
+    "resend>=2.57.0",
     "sqlalchemy>=2.1.1",
     "tavily-python>=0.8.5",
     "uvicorn>=0.54.0",

@@ -33,5 +33,5 @@ jobs:
       - name: Run tests
         env:
           OPEN_ROUTER_API_KEY: ${{ secrets.OPEN_ROUTER_API_KEY }}
-          DATABASE_URL: sqlite:///./test.db
+          POSTGRES_URL: postgresql+psycopg://postgres:postgres@localhost:5432/test
         run: uv run --no-sync pytest tests/unit -q
