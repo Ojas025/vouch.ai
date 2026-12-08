@@ -33,4 +33,5 @@ jobs:
       - name: Run tests
         env:
           OPEN_ROUTER_API_KEY: ${{ secrets.OPEN_ROUTER_API_KEY }}
+          DATABASE_URL: sqlite:///./test.db
         run: uv run --no-sync pytest tests/unit -q
