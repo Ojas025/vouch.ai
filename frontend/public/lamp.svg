@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 536 544" width="536" height="544">
+<title>Vouch.ai — illuminating evidence</title>
+<defs>
+<radialGradient id="paper"><stop stop-color="#F7F4E9"/><stop offset="1" stop-color="#EEE7D8"/></radialGradient>
+<linearGradient id="beam" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#F2F5CC" stop-opacity=".7"/><stop offset="1" stop-color="#B6CF65" stop-opacity=".75"/></linearGradient>
+</defs>
+<rect width="536" height="544" fill="url(#paper)"/>
+<path d="M193 103V420" stroke="#D9D5C4" stroke-width="2"/>
+<g id="light">
+<path fill="url(#beam)" d="M238 211H329L492 456 283 521 74 456Z"/>
+<path fill="#B6CF65" opacity=".8" d="M238 211L74 456 193 422Z"/>
+<path fill="#DCE5AB" opacity=".65" d="M329 211L492 456 425 477Z"/>
+<path fill="#FFFDF1" opacity=".7" d="M238 211H329L425 477 283 521 141 477Z"/>
+<path fill="#D4CEB9" opacity=".65" d="M74 456L193 420 141 477Z"/>
+<path fill="#F7F4E9" d="M141 477L193 420 290 404 425 477 283 521Z"/>
+<path fill="#D9D3C1" opacity=".65" d="M283 521L425 477 536 544H360Z"/>
+</g>
+<g id="lamp">
+<path d="M283 0V152" stroke="#19483F" stroke-width="2.5"/>
+<circle cx="283" cy="211" r="20" fill="#FFFFF7"/>
+<path fill="#19483F" d="M273 152H293V169L329 211H238L273 169Z"/>
+<path fill="#326051" d="M273 152H280V173L262 211H238L273 169Z"/>
+</g>
+<g id="cast-shadow" fill="#D0CAB6" opacity=".75">
+<path d="M224 470L254 478 280 470 305 474 262 485 227 481Z"/>
+<path fill-rule="evenodd" d="M276 456L326 442 359 447 365 457 313 472 276 466ZM292 458L313 464 349 455 345 450 326 448Z"/>
+</g>
+<g id="upper-link">
+<path fill="#ADC95B" d="M269 373L308 333 345 341 333 354 312 350 286 378Z"/>
+<path fill="#19483F" d="M345 341L354 379 303 431 265 423 278 408 299 413 337 375 333 354Z"/>
+<path fill="#326051" d="M265 423L261 403 274 391 278 408Z"/>
+</g>
+<g id="lower-link">
+<path fill="#326051" d="M213 430L263 379 299 386 288 400 267 395 230 435 234 455 221 469Z"/>
+<path fill="#ADC95B" d="M299 386L305 407 299 413 289 411 288 400Z"/>
+<path fill="#19483F" d="M221 469L234 455 253 459 279 432 297 436 258 476Z"/>
+</g>
+</svg>
