@@ -1,0 +1,19 @@
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;1,100;1,200;1,300;1,400;1,500;1,600;1,700&display=swap');
+@import "tailwindcss";
+
+@theme {
+	/* -- Palette -- */
+	--color-warm-ivory: #f7f4e9;
+	--color-forest-green: #19483f;
+	--color-lime: #b6cf65;
+	--color-ink: #17221f;
+	--color-sage: #dce5d5;
+	--color-stone: #a6ada3;
+
+	/* -- Font -- */
+	--font-sans: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+body {
+  @apply bg-warm-ivory text-ink font-sans;
+}
