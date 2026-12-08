@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="208 329 150 150" width="600" height="600">
+<title>Vouch.ai chain mark</title>
+<g id="upper-link">
+<path fill="#ADC95B" d="M269 373L308 333 345 341 333 354 312 350 286 378Z"/>
+<path fill="#19483F" d="M345 341L354 379 303 431 265 423 278 408 299 413 337 375 333 354Z"/>
+<path fill="#326051" d="M265 423L261 403 274 391 278 408Z"/>
+</g>
+<g id="lower-link">
+<path fill="#326051" d="M213 430L263 379 299 386 288 400 267 395 230 435 234 455 221 469Z"/>
+<path fill="#ADC95B" d="M299 386L305 407 299 413 289 411 288 400Z"/>
+<path fill="#19483F" d="M221 469L234 455 253 459 279 432 297 436 258 476Z"/>
+</g>
+</svg>

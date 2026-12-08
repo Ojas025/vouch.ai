@@ -19,3 +19,6 @@ tests/v1
 logs/
 .opencode/
 docs/temp/
+tasks/
+
+docs/INTERVIEW_GUIDE.md

@@ -5,6 +5,7 @@ from typing import Literal
 from enum import Enum
 from pydantic import BaseModel
 from datetime import datetime
+from uuid import UUID
 
 from vouch.preprocessing.models import EntityType
 
@@ -83,6 +84,17 @@ class EntityRef(BaseModel):
     """A normalized reference to a typed entity extracted from a submission."""
     type: EntityType
     normalized_value: str
+
+class EntityIdRef(BaseModel):
+    entity_id: UUID
+
+class CanonicalEntity(BaseModel):
+    entity_id: UUID
+    investigation_id: UUID
+    entity_type: EntityType
+    payload: dict
+    identity_key: str
+    artifact_id: UUID | None = None
 
 class TrustLevel(str, Enum):
     SYSTEM = "system" # system metadata

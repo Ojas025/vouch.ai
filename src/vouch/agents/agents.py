@@ -99,7 +99,7 @@ async def materialize_drafts(ctx, investigation_id: UUID, candidates: EvidenceCa
     valid_refs: dict[str, set[str]] = {}
     id_column = {
         "artifact": Artifacts.artifact_id,
-        "tool_result": ToolCalls.tool_invocation_id,
+        "tool_call": ToolCalls.tool_call_id,
         "evidence": Ledger.evidence_id,
     }
 
@@ -137,9 +137,10 @@ async def materialize_drafts(ctx, investigation_id: UUID, candidates: EvidenceCa
         drafts.append(EvidenceDraft(
             investigation_id=investigation_id,
             kind=candidate.kind,
-            finding=candidate.finding,
+            payload=candidate.payload,
             source_refs=sr,
             entity_refs=en,
+            task_id=task.task_id,
             trust=TrustLevel.UNTRUSTED_ARTIFACT,
             provenance=Provenance(
                 producer_type="AGENT",
@@ -165,8 +166,8 @@ def validate_and_accept_drafts(drafts: list[EvidenceDraft]) -> list[Evidence]:
             logger.warning(f"Draft {draft} has no source references. Skipping.")
             continue
 
-        if not draft.finding.strip():
-            logger.warning(f"Draft {draft} has an empty finding. Skipping.")
+        if not draft.payload.strip():
+            logger.warning(f"Draft {draft} has an empty payload. Skipping.")
             continue
 
         # Additional validation logic can be added here (e.g., schema checks, trust level checks)
@@ -174,14 +175,15 @@ def validate_and_accept_drafts(drafts: list[EvidenceDraft]) -> list[Evidence]:
         # Accept the draft as Evidence
         evidence = Evidence(
             evidence_id=str(uuid4()),
-            ledger_seq=0,  # This will be set by the ledger when appended
             investigation_id=draft.investigation_id,
+            node_execution_id=draft.node_execution_id,
+            task_id=draft.task_id,
+            tool_call_id=draft.tool_call_id,
             kind=draft.kind,
-            finding=draft.finding,
-            source_refs=draft.source_refs,
-            entity_refs=draft.entity_refs,
+            payload=draft.payload,
+            entity_ids=draft.entity_ids,
             trust=draft.trust,
-            provenance=draft.provenance
+            observed_at=draft.provenance.observed_at,
         )
 
         accepted.append(evidence)
@@ -280,7 +282,7 @@ async def build_graph(ctx: WorkerContext):
             drafts = state["drafts"]
 
             accepted: list[Evidence] = validate_and_accept_drafts(drafts)
-            _ = ctx.ledger.append_many(accepted)
+            _ = ctx.ledger.append_evidence_batch(accepted)
 
         except Exception as e:
             logger.exception(f"Error writing to ledger: {state['investigation_id']}\nError: {str(e)}")

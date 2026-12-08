@@ -35,6 +35,12 @@ class ExtractedEntity(BaseModel):
     extracted_value: str
     normalized_value: str = ""
     source_field: Literal["text", "document", "qr", "image", "web"] | None = None
+    span: tuple[int, int] | None = None
+    extractor_name: str = "legacy"
+    extractor_version: str = "1"
+    normalizer_name: str = "normalize_entity"
+    normalizer_version: str = "1"
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
 class Pattern(BaseModel):
     pattern: str

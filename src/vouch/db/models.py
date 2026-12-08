@@ -1,6 +1,7 @@
 from datetime import datetime
 from enum import Enum
 import uuid
+from sqlalchemy import Enum as SAEnum
 
 from sqlalchemy import (
     TIMESTAMP,
@@ -9,7 +10,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
-    Identity,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -238,49 +239,31 @@ class Investigations(Base):
         nullable=True
     )
 
+class SupersessionReason(str, Enum):
+    COMPLEMENTS = "complements"
+    CONTRADICTS = "contradicts"
+    SUPPORTS = "supports"
+    SUPERSEDES = "supersedes"
+
 class Ledger(Base):
     __tablename__ = "evidence_ledger"
     __table_args__ = (
-        CheckConstraint(
-            "kind IN ('source_observation', 'interpretation')",
-            name="ck_evidence_ledger_kind",
-        ),
-        CheckConstraint(
-            "length(finding) BETWEEN 1 AND 1200",
-            name="ck_evidence_ledger_finding_length",
-        ),
-        CheckConstraint(
-            "trust IN ('system', 'deterministic', 'external_source', 'untrusted_artifact', 'model_output')",
-            name="ck_evidence_ledger_trust",
-        ),
-        CheckConstraint(
-            "producer_type IN ('AGENT', 'SERVICE', 'BRANCH')",
-            name="ck_evidence_ledger_producer_type",
-        ),
-        CheckConstraint(
-            "artifact_sha256 IS NULL OR artifact_sha256 ~ '^[0-9a-f]{64}$'",
-            name="ck_evidence_ledger_artifact_sha256",
-        ),
-        CheckConstraint(
-            "ledger_seq > 0",
-            name="ck_evidence_ledger_ledger_seq",
-        ),
         UniqueConstraint(
             "investigation_id",
             "dedupe_key",
-            name="uq_evidence_ledger_dedupe",
+            name="uq_evidence_ledger_investigation_dedupe_key",
         ),
+        UniqueConstraint("investigation_id", "evidence_id", name="uq_evidence_investigation_id"),
+        ForeignKeyConstraint(["investigation_id", "node_execution_id"], ["node_executions.investigation_id", "node_executions.node_execution_id"], name="fk_evidence_node_execution_investigation"),
+        ForeignKeyConstraint(["investigation_id", "task_id"], ["tasks.investigation_id", "tasks.task_id"], name="fk_evidence_task_investigation"),
+        ForeignKeyConstraint(["investigation_id", "tool_call_id"], ["tool_calls.investigation_id", "tool_calls.tool_call_id"], name="fk_evidence_tool_call_investigation"),
+
         Index(
-            "idx_evidence_ledger_watermark",
+            "idx_evidence_ledger_investigation",
             "investigation_id",
-            "ledger_seq",
         ),
-        Index(
-            "idx_evidence_ledger_entity_ids",
-            "entity_ids",
-            postgresql_using="gin",
-            postgresql_ops={"entity_ids": "jsonb_path_ops"},
-        ),
+
+        Index("idx_evidence_ledger_task", "task_id"),
     )
 
     evidence_id: Mapped[uuid.UUID] = mapped_column(
@@ -295,52 +278,31 @@ class Ledger(Base):
         nullable=False,
     )
 
-    ledger_seq: Mapped[int] = mapped_column(
-        BigInteger,
-        Identity(always=False),
-        nullable=False,
-    )
-
-    kind: Mapped[str] = mapped_column(String(20), nullable=False)
-
-    finding: Mapped[str] = mapped_column(Text, nullable=False)
+    # 1. What the evidence asserts
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
 
     trust: Mapped[str] = mapped_column(String(30), nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.task_id"), nullable=True)
+    tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tool_calls.tool_call_id"), nullable=True)
+    node_execution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("node_executions.node_execution_id"), nullable=False)
 
-    producer_type: Mapped[str] = mapped_column(String(10), nullable=False)
-    producer_id: Mapped[str] = mapped_column(Text, nullable=False)
-    tool_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    tool_version: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    prompt_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    model_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    sandbox_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    artifact_sha256: Mapped[str | None] = mapped_column(
-        String(64),
-        ForeignKey("artifacts.sha256_digest"),
-        nullable=True,
-    )
     observed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
     )
 
-    supersedes: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("evidence_ledger.evidence_id"),
-        nullable=True,
-    )
 
     dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
-
-    entity_ids: Mapped[list] = mapped_column(
-        JSONB,
-        nullable=False,
-        server_default=text("'[]'::jsonb"),
-    )
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
     )
 
 class Origin(Enum):
@@ -354,15 +316,6 @@ class Artifacts(Base):
             "sha256_digest ~ '^[0-9a-f]{64}$'",
             name="ck_artifacts_sha256_digest",
         ),
-        CheckConstraint(
-            "(origin = 'ORIGINAL' AND derived_from IS NULL)"
-            " OR (origin = 'DERIVED' AND derived_from IS NOT NULL)",
-            name="ck_artifacts_origin_derived_from",
-        ),
-        Index(
-            "idx_artifacts_investigation",
-            "investigation_id",
-        ),
     )
 
     artifact_id: Mapped[uuid.UUID] = mapped_column(
@@ -375,33 +328,13 @@ class Artifacts(Base):
         unique=True,
     )
 
-    investigation_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("investigations.investigation_id"),
-    )
-
-    submission_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("submissions.id"),
-    )
-
-    origin: Mapped[Origin]
-
     modality: Mapped[str] = mapped_column(String(20), nullable=False)
-
-    derived_from: Mapped[str | None] = mapped_column(
-        String(64),
-        ForeignKey("artifacts.sha256_digest"),
-        nullable=True,
-    )
 
     mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
     file_name: Mapped[str | None] = mapped_column(Text, nullable=True)
-
-    provider_file_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     storage_uri: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -419,6 +352,7 @@ class Artifacts(Base):
 class ToolCalls(Base):
     __tablename__ = "tool_calls"
     __table_args__ = (
+        UniqueConstraint("investigation_id", "tool_call_id", name="uq_tool_call_investigation_id"),
         CheckConstraint(
             "failure_reason IS NULL OR failure_reason IN ("
             "'tool_not_found', 'unauthorized_tool_access', 'rate_limit_reached', "
@@ -457,6 +391,7 @@ class ToolCalls(Base):
 
     task_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
+        ForeignKey("tasks.task_id"),
         nullable=True,
     )
 
@@ -502,16 +437,18 @@ class ToolCalls(Base):
 class Entities(Base):
     __tablename__ = "entities"
     __table_args__ = (
+        UniqueConstraint("investigation_id", "entity_id", name="uq_entity_investigation_id"),
         CheckConstraint(
             "entity_type IN ("
-            "'phone', 'upi_vpa', 'ifsc', 'amount', 'url', 'email', 'apk_package', "
+            "'artifact', 'phone', 'upi_vpa', 'ifsc', 'amount', 'url', 'email', 'apk_package', "
             "'file_sha256', 'brand', 'name', 'domain', 'ipv4', 'ipv6', "
             "'certificate_fingerprint', 'other')",
             name="ck_entities_entity_type",
         ),
         UniqueConstraint(
+            "investigation_id",
             "entity_type",
-            "normalized_value",
+            "identity_key",
             name="uq_entities_type_value",
         ),
     )
@@ -523,13 +460,80 @@ class Entities(Base):
     )
 
     entity_type: Mapped[str] = mapped_column(String(30), nullable=False)
-
-    normalized_value: Mapped[str] = mapped_column(Text, nullable=False)
+    investigation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("investigations.investigation_id"), nullable=False)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    identity_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("artifacts.artifact_id"), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
     )
+
+class TaskRecords(Base):
+    __tablename__ = "tasks"
+    __table_args__ = (UniqueConstraint("investigation_id", "task_id", name="uq_task_investigation_id"),)
+    task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    investigation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("investigations.investigation_id"), nullable=False)
+    orchestrator_node_execution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("node_executions.node_execution_id"), nullable=False)
+    assigned_to: Mapped[str] = mapped_column(String(30), nullable=False)
+    objective: Mapped[str] = mapped_column(Text, nullable=False)
+    scoped_refs: Mapped[list] = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    limits: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+class NodeExecutions(Base):
+    __tablename__ = "node_executions"
+    __table_args__ = (UniqueConstraint("investigation_id", "node_execution_id", name="uq_node_execution_investigation_id"),)
+    node_execution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid7)
+    investigation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("investigations.investigation_id"), nullable=False)
+    node_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class EntityAcquisitions(Base):
+    __tablename__ = "entity_acquisitions"
+    __table_args__ = (
+        CheckConstraint("num_nonnulls(source_submission_id, source_artifact_id, source_tool_call_id, source_entity_id) = 1", name="ck_entity_acquisitions_one_source"),
+        CheckConstraint("acquisition_type IN ('submitted','extracted','discovered')", name="ck_entity_acquisitions_type"),
+        ForeignKeyConstraint(["investigation_id", "entity_id"], ["entities.investigation_id", "entities.entity_id"], name="fk_acquisition_entity_investigation"),
+        ForeignKeyConstraint(["investigation_id", "source_entity_id"], ["entities.investigation_id", "entities.entity_id"], name="fk_acquisition_source_entity_investigation"),
+    )
+    acquisition_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid7)
+    investigation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("investigations.investigation_id"), nullable=False)
+    entity_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("entities.entity_id"), nullable=False)
+    acquisition_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_submission_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("submissions.id"))
+    source_artifact_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("artifacts.artifact_id"))
+    source_tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tool_calls.tool_call_id"))
+    source_entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("entities.entity_id"))
+    node_execution_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("node_executions.node_execution_id"))
+    context: Mapped[dict] = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+
+class EvidenceEntities(Base):
+    __tablename__ = "evidence_entities"
+    __table_args__ = (
+        ForeignKeyConstraint(["investigation_id", "evidence_id"], ["evidence_ledger.investigation_id", "evidence_ledger.evidence_id"]),
+        ForeignKeyConstraint(["investigation_id", "entity_id"], ["entities.investigation_id", "entities.entity_id"]),
+    )
+    investigation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("investigations.investigation_id"), primary_key=True)
+    evidence_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    entity_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+
+class EvidenceRelationships(Base):
+    __tablename__ = "evidence_relationships"
+    __table_args__ = (
+        CheckConstraint("relationship_type IN ('supports','contradicts','complements','supersedes')", name="ck_evidence_relationship_type"),
+        CheckConstraint("source_evidence_id <> target_evidence_id", name="ck_evidence_relationship_not_self"),
+        ForeignKeyConstraint(["investigation_id", "source_evidence_id"], ["evidence_ledger.investigation_id", "evidence_ledger.evidence_id"]),
+        ForeignKeyConstraint(["investigation_id", "target_evidence_id"], ["evidence_ledger.investigation_id", "evidence_ledger.evidence_id"]),
+    )
+    relationship_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid7)
+    investigation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("investigations.investigation_id"), nullable=False)
+    source_evidence_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    target_evidence_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    relationship_type: Mapped[str] = mapped_column(String(20), nullable=False)
 
 class InvestigationToolBudgets(Base):
     __tablename__ = "investigation_tool_budgets"
@@ -551,10 +555,11 @@ class InvestigationToolBudgets(Base):
             "investigations.investigation_id",
             ondelete="CASCADE",
         ),
+        primary_key=True,
         nullable=False,
     )
 
-    tool_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(64), primary_key=True, nullable=False)
 
     tool_calls_used: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
 

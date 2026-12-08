@@ -1,0 +1,231 @@
+```mermaid
+flowchart LR
+    %% External request sources
+    subgraph EXT[External channels and dependencies]
+        WA[WhatsApp webhook]
+        TG[Telegram webhook]
+        WEB[Web client / API caller]
+        MEDIA[Media and artifact sources]
+        LLM[LLM providers\nincluding local entity extractor]
+        TOOLS[Web / APK / artifact / memory tools]
+    end
+
+    %% Synchronous request acceptance path
+    subgraph API[API process]
+        HTTP[FastAPI server\n/v1/webhook/whatsapp\n/v1/webhook/telegram\n/v1/investigate]
+        AUTH[Signature / token verification\nJSON validation + digest]
+        ING[WebhookIngestionService\nidempotent ingestion]
+    end
+
+    %% Durable intake and asynchronous handoff
+    subgraph INTAKE[Durable intake]
+        DB[(PostgreSQL)]
+        SUB[Submission\nreceived payload + SHA-256]
+        OUT[OutboxEvent\npending / published]
+        RELAY[Outbox relay worker\npublish_outbox]
+        STREAM[(Redis Streams)]
+    end
+
+    %% Processing plane
+    subgraph WORK[Investigation processing plane]
+        CONSUMER[WorkerPool\nconsumer group + ACK/NACK]
+        LEASE[LeaseKeeper\nfencing + renewal]
+        INV[Investigation record\nreceived → processing → completed/retry/dead]
+        PIPE[pipeline.run]
+        ADAPT[Adapt channel payload\nIncomingMessage → CanonicalMessage]
+        PRE[Preprocess\nUnicode normalization + confusable folding\nentity extraction + modality detection]
+        FETCH[Download media]
+        PARSE[Parse attachments]
+        EXTRACT[LLM entity extraction]
+        GRAPH[LangGraph investigation graph\ncheckpointed and resumable]
+    end
+
+    %% Agentic reasoning and evidence controls
+    subgraph REASON[Agentic reasoning and evidence]
+        ORCH[Orchestrator\nplan tasks + assign roles]
+        EXEC[Task executor agents\nparallel fan-out]
+        HYP[Hypothesis agent]
+        VERIFY[Verifier\nadversarial assessment]
+        SYNTH[Synthesis\nfinal findings / verdict]
+        DRAFT[Evidence drafts\nsource refs + provenance]
+        VALID[Validate and accept drafts]
+        LEDGER[Evidence ledger\nappend / query / supersession]
+        DECIDE[Application-enforced decision\nverdict / inconclusive outcome]
+    end
+
+    %% Tool and safety boundary
+    subgraph GUARD[Tool safety boundary]
+        MW[ToolCallMiddleware]
+        GATE[ToolGateway\nadmission + idempotency]
+        POLICY[Policy / guardrails\nbudget + rate limit]
+        REG[ToolRegistry]
+        CALLS[ToolCalls audit state]
+    end
+
+    %% Outputs and observability
+    subgraph OUTCOME[Outcome and operations]
+        RESULT[Persist investigation result]
+        STATUS[Status / result lookup\nAPI or channel response integration]
+        OBS[Structured logs, traces,\naudit events, correlation propagation]
+    end
+
+    WA --> HTTP
+    TG --> HTTP
+    WEB --> HTTP
+    HTTP --> AUTH --> ING
+    ING -->|202 + submission_id| HTTP
+    ING -->|same transaction| SUB
+    ING -->|same transaction| OUT
+    SUB --> DB
+    OUT --> DB
+    RELAY -->|poll pending events| DB
+    RELAY --> STREAM
+    STREAM --> CONSUMER
+    CONSUMER --> INV
+    INV --> DB
+    CONSUMER --> LEASE
+    LEASE --> DB
+    CONSUMER --> PIPE
+    PIPE --> ADAPT --> PRE
+    PRE --> FETCH --> PARSE --> EXTRACT --> GRAPH
+    MEDIA --> FETCH
+    LLM --> EXTRACT
+    GRAPH --> ORCH
+    ORCH --> EXEC
+    EXEC --> HYP
+    EXEC --> VERIFY
+    HYP --> DRAFT
+    VERIFY --> DRAFT
+    DRAFT --> VALID --> LEDGER
+    LEDGER --> DB
+    LEDGER --> SYNTH
+    SYNTH --> DECIDE --> RESULT
+    RESULT --> DB
+    RESULT --> STATUS
+    STATUS --> WEB
+    STATUS --> WA
+    STATUS --> TG
+
+    EXEC --> MW --> GATE
+    GATE --> POLICY
+    GATE --> REG
+    REG --> TOOLS
+    TOOLS --> GATE
+    GATE --> CALLS --> DB
+    GATE --> EXEC
+
+    HTTP -.-> OBS
+    ING -.-> OBS
+    RELAY -.-> OBS
+    CONSUMER -.-> OBS
+    PIPE -.-> OBS
+    GATE -.-> OBS
+    GRAPH -.->|Postgres checkpointer| DB
+
+    classDef external fill:#eef2ff,stroke:#4f46e5,color:#111827
+    classDef service fill:#ecfeff,stroke:#0891b2,color:#111827
+    classDef storage fill:#fff7ed,stroke:#ea580c,color:#111827
+    classDef reasoning fill:#f0fdf4,stroke:#16a34a,color:#111827
+    classDef guard fill:#fef2f2,stroke:#dc2626,color:#111827
+    classDef ops fill:#f5f3ff,stroke:#7c3aed,color:#111827
+
+    class WA,TG,WEB,MEDIA,LLM,TOOLS external
+    class HTTP,AUTH,ING,RELAY,CONSUMER,LEASE,PIPE,ADAPT,PRE,FETCH,PARSE,EXTRACT,GRAPH service
+    class DB,SUB,OUT,STREAM,INV,LEDGER,CALLS storage
+    class ORCH,EXEC,HYP,VERIFY,SYNTH,DRAFT,VALID,DECIDE reasoning
+    class MW,GATE,POLICY,REG guard
+    class RESULT,STATUS,OBS ops
+```
+
+Request flow: provider/web request → authenticated API → PostgreSQL `Submission` + `OutboxEvent` transaction → relay → Redis stream → leased worker → preprocessing → checkpointed agent graph → guarded tools/evidence ledger → verdict/result persistence → status or channel response.
+
+Solid arrows show request/data flow. Dashed arrows show observability or checkpoint side paths. Diagram reflects current repository modules; external provider/tool internals are intentionally collapsed.
+
+## Intended Kubernetes deployment
+
+```mermaid
+flowchart TB
+    USER[WhatsApp / Telegram / Web clients]
+    PROVIDERS[External provider webhooks]
+
+    subgraph CLOUD[Cloud / managed services]
+        PG[(Managed PostgreSQL\nsource of truth + LangGraph checkpoints)]
+        REDIS[(Managed Redis\njob stream + consumer groups)]
+        LLMAPI[LLM providers]
+        MEDIA[Media / artifact sources]
+        EXTTOOLS[External web / APK / artifact services]
+    end
+
+    subgraph K8S[Kubernetes cluster]
+        ING[Ingress / Load Balancer\nTLS + routing]
+
+        subgraph NS[Vouch namespace]
+            API[API Deployment\nFastAPI replicas\nreadiness + liveness probes]
+            APISVC[API Service\nClusterIP]
+
+            RELAY[Outbox Relay Deployment\nsingle active poller or leader election]
+            WORKERS[Worker Deployment\nN replicas\nRedis consumer group]
+            HPA[Worker HPA\nCPU / queue lag / processing pressure]
+
+            CONFIG[ConfigMap\nnon-secret settings]
+            SECRETS[Secret\nwebhook secrets, DB/Redis URLs, LLM keys]
+            SA[ServiceAccount + RBAC]
+            POLICY[NetworkPolicy\nrestricted egress / ingress]
+            OTEL[OpenTelemetry Collector\nlogs + metrics + traces]
+            AUDIT[Audit event sink\nsecurity and tool-call records]
+        end
+
+        OBSBACKEND[Observability backend\n dashboards + traces + log search + alerts]
+    end
+
+    USER --> ING
+    PROVIDERS --> ING
+    ING --> APISVC --> API
+
+    API -->|validate + idempotent transaction| PG
+    API -->|Submission + OutboxEvent| PG
+    RELAY -->|poll pending outbox| PG
+    RELAY -->|publish jobs| REDIS
+    REDIS -->|consume / ACK / retry| WORKERS
+    WORKERS -->|lease + status + result| PG
+    WORKERS -->|checkpoint state| PG
+    WORKERS -->|media fetch| MEDIA
+    WORKERS -->|agent inference| LLMAPI
+    WORKERS -->|guarded tool calls| EXTTOOLS
+
+    API -.->|structured logs, metrics, traces| OTEL
+    RELAY -.->|publish and lag metrics| OTEL
+    WORKERS -.->|job, lease, retry, tool metrics| OTEL
+    API -.->|correlation context| WORKERS
+    API -.->|audit events| AUDIT
+    WORKERS -.->|investigation and tool audit events| AUDIT
+    OTEL -.-> OBSBACKEND
+    AUDIT -.-> OBSBACKEND
+
+    HPA -.->|scale workers from queue pressure| WORKERS
+    CONFIG -.-> API
+    CONFIG -.-> RELAY
+    CONFIG -.-> WORKERS
+    SECRETS -.-> API
+    SECRETS -.-> RELAY
+    SECRETS -.-> WORKERS
+    SA -.-> API
+    SA -.-> RELAY
+    SA -.-> WORKERS
+    POLICY -.-> NS
+
+    classDef client fill:#eef2ff,stroke:#4f46e5,color:#111827
+    classDef k8s fill:#ecfeff,stroke:#0891b2,color:#111827
+    classDef control fill:#fef2f2,stroke:#dc2626,color:#111827
+    classDef data fill:#fff7ed,stroke:#ea580c,color:#111827
+    classDef external fill:#f0fdf4,stroke:#16a34a,color:#111827
+
+    class USER,PROVIDERS client
+    class ING,API,APISVC,RELAY,WORKERS,HPA k8s
+    class CONFIG,SECRETS,SA,POLICY control
+    class PG,REDIS data
+    class LLMAPI,MEDIA,EXTTOOLS external
+    class OTEL,AUDIT,OBSBACKEND control
+```
+
+Deployment intent: stateless API replicas accept requests; PostgreSQL provides durable records and checkpoints; relay publishes committed outbox events; worker replicas process Redis jobs under leases; worker autoscaling follows queue pressure. OpenTelemetry collects runtime telemetry, while audit events preserve security/tool-call history. PostgreSQL and Redis shown as managed services, not in-cluster pods.

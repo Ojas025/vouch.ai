@@ -33,3 +33,28 @@
 - For resuming investigation through LangGraph checkpoints, audit and ensure idempotency of the side effects caused by each node in the graph.
 - Run a cron job or prune checkpoints for completed/dead investigations to avoid unbounded growth of the database.
 - Use a postgres connection pool for the checkpointer as multiple concurrent investigations may be running and writing to the same Postgres database.
+
+## Data Flow Ontology
+- **Artifact**: Represents immutable user-submitted content.
+  - SHA-256 content-addressable, deduplicated and immutable.
+  - Responsible for byte location, content integrity and file metadata.
+  - Does not contain investigative information or acquisition-specific metadata.
+  - Evidence items do not reference artifacts directly.
+- **Entity**: Represents canonical investigative data.
+  - Has a stable, investigation-scoped identity.
+  - Deduplicated according to type-specific canonicalization and identity rules.
+  - Payload represents the immutable canonical form of acquired information, whether scalar or structured.
+  - Multiple acquisitions can resolve to the same canonical entity.
+  - Acquisition information is maintained separately through `EntityAcquisition` relationships.
+- **EntityAcquisition**: Represents how an entity entered the investigation.
+  - References the resulting canonical entity.
+  - Records its originating source, investigative context and responsible execution, where applicable.
+  - Distinguishes between `submitted`, `extracted` and `discovered` acquisitions.
+  - Preserves multiple acquisition paths independently.
+  - Remains append-only.
+- **Evidence**: Represents findings established from investigative data and research.
+  - References the canonical entity IDs substantiating the finding.
+  - Records the operation responsible for generating the finding.
+  - Payload is a self-contained, free-text description of the finding.
+  - Remains immutable once committed to the ledger.
+  - Subsequent evidence may support, contradict, complement or supersede existing evidence without modifying it.

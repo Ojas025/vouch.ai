@@ -22,64 +22,7 @@ Decision states: `Malicious` | `Suspicious` | `Benign` | `Inconclusive`.
 
 ## Architecture
 
-```mermaid
-flowchart TB
-    IN["Input Artifacts<br/>message · URL · APK · document · image · video"]
-
-    subgraph PRE["Deterministic Pipeline"]
-        direction TB
-        CAN["Canonicalization<br/>NFKC · confusable skeleton · script profile"]
-        ENT["Typed Entity Extraction"]
-        TRI["Triage &amp; Cache Hierarchy<br/>tier gate - decides what reaches the runtime"]
-        MOD["Modality Analysis<br/>artifact-specific extraction"]
-        FS["Fact Service<br/>IFSC · phone · domain · feeds"]
-        TR["Tool Registry<br/>available tools + execution policies"]
-        SK["Modality Skills Repository<br/>interpretation rubrics per modality"]
-    end
-
-    LED[("Append-only Evidence Ledger<br/>observations · results<br/>hypotheses · verification events")]
-
-    subgraph RT["Investigation Runtime - sandboxed · resource-limited"]
-        direction TB
-        JEV["Case Orchestrator<br/>plan · partition · schedule · coverage state"]
-        W["Independent Workers<br/>disjoint evidence · disjoint tools<br/>own the investigation loop"]
-        SYN["Cross-artifact Synthesis"]
-        GT["Deterministic Gate<br/>adds findings · never overturns"]
-        AV["Agent Verifier<br/>support · insufficiency · contradiction"]
-    end
-
-    LIM["Hard Limits<br/>iterations · model calls · tool calls · time · resources"]
-    OUT["Decision & Report<br/>Malicious · Suspicious · Benign · Inconclusive"]
-
-    IN --> CAN --> ENT --> TRI
-    TRI --> MOD
-    MOD --> FS
-    TRI ==>|"gated entry"| JEV
-
-    MOD -.->|"append"| LED
-    FS -.->|"append"| LED
-
-    TR -.->|"capabilities"| W
-    SK -.->|"rubric"| W
-    LIM -.-> JEV
-    LIM -.-> W
-
-    JEV ==>|"task envelope"| W
-    LED -.->|"role-scoped read"| W
-    W ==>|"hypotheses"| LED
-    W ==>|"findings"| SYN
-    W ==>|"findings"| GT
-
-    SYN ==>|"claims"| GT
-    GT ==>|"passes"| AV
-    AV ==>|"verification events"| LED
-    AV ==>|"insufficient: follow-up"| JEV
-    AV ==>|"resolved"| OUT
-    JEV ==> OUT
-
-    classDef gate fill:#2a1a3e,stroke:#7a4a9e
-    class GT gate
-```
+![System Architecture](assets/diagrams/architecture.png)
 
 For layer responsibilities, ledger record families, task-envelope fields, and the full invariant table, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

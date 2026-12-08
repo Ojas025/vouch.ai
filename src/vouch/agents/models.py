@@ -11,7 +11,7 @@ from vouch.agents.llm import Capability, LLMProfile
 from vouch.decision import DecisionRecord, Verdict
 from vouch.ledger.models import EvidenceDraft, SourceRef
 from vouch.preprocessing.models import EntityType
-from vouch.security import EntityRef, Provenance, TrustLevel
+from vouch.security import EntityIdRef, Provenance, TrustLevel
 from vouch.tools.models import ToolCallRequest
 
 class ClaimType(str, Enum):
@@ -22,7 +22,7 @@ class Hypotheses(BaseModel):
     hypotheses_id: str
     investigation_id: str
     snapshot_id: str # claim_id only valid for a particular snapshot_id
-    subject: EntityRef | Literal["SUBMISSION"]
+    subject: EntityIdRef | Literal["SUBMISSION"]
     object: str
     asserted: bool = True
     scope: str
