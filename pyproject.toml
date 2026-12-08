@@ -55,6 +55,7 @@ dependencies = [
     "redis>=8.1.0",
     "requests>=2.34.2",
     "sqlalchemy>=2.1.1",
+    "tavily-python>=0.8.5",
     "uvicorn>=0.54.0",
 ]
 
@@ -78,6 +79,38 @@ asyncio_default_fixture_loop_scope = "function"
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
 build-backend = "uv_build"
+
+[project.optional-dependencies]
+cpu = ["torch", "torchvision"]
+gpu = ["torch", "torchvision"]
+
+[tool.uv]
+conflicts = [
+	[
+		{ extra = "cpu" },
+		{ extra = "gpu" }
+	]
+]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-gpu", extra = "gpu" },
+]
+torchvision = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-gpu", extra = "gpu" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-gpu"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
 
 [uv.tools]
 package = false

@@ -34,7 +34,7 @@ if not settings.whatsapp_secret or not settings.telegram_webhook_secret:
 WHATSAPP_SECRET = settings.whatsapp_secret
 TELEGRAM_WEBHOOK_SECRET = settings.telegram_webhook_secret
 
-stream = EventStream(redis_url=settings.redis_url, stream_name=settings.events_stream)
+stream = EventStream(redis_url=settings.redis_url, stream_name=settings.job_queue_stream_key)
 ingestion_service = WebhookIngestionService(SessionLocal)
 
 async def _obscura_binary() -> Path:

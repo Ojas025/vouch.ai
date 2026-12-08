@@ -8,6 +8,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -15,22 +17,20 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: true
+          enable-cache: ${{ !env.ACT }}
+          prune-cache: false
 
       - name: Set up Python
         run: uv python install
 
       - name: Install dependencies
-        run: uv sync --dev --frozen
+        run: uv sync --dev --locked --extra cpu
 
       - name: Install obscura
-        run: uv run python -c "from vouch.bootstrap.obscura import ensure_obscura; print(ensure_obscura())"
-
-      - name: Load test environment
         run: |
-          cat > .env <<EOF
-          OPEN_ROUTER_API_KEY=${{ secrets.OPEN_ROUTER_API_KEY }}
-          EOF
+          uv run --no-sync python -c "from vouch.bootstrap.obscura import ensure_obscura; print(ensure_obscura())"
 
       - name: Run tests
-        run: uv run pytest tests/unit -q
+        env:
+          OPEN_ROUTER_API_KEY: ${{ secrets.OPEN_ROUTER_API_KEY }}
+        run: uv run --no-sync pytest tests/unit -q

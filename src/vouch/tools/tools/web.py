@@ -15,10 +15,9 @@ from urllib.parse import urldefrag, urljoin, urlparse, urlsplit
 
 import httpx
 from pydantic import AnyHttpUrl, BaseModel, Field, TypeAdapter, ValidationError
-from tavily import AsyncTavilyClient, BadRequestError, InvalidAPIKeyError, MissingAPIKeyError, TavilyClient, TavilyKeylessLimitError, UsageLimitExceededError
+from tavily import AsyncTavilyClient, BadRequestError, InvalidAPIKeyError, MissingAPIKeyError, UsageLimitExceededError
 
 from tavily.errors import ForbiddenError
-from vouch.bootstrap.obscura import ensure_obscura
 from vouch.config import settings
 from vouch.logger import get_logger
 from vouch.security import Provenance, TrustLevel
