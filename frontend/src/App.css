@@ -96,7 +96,13 @@ button:active { transform: scale(.96); }
 .form-message { min-height: 20px; margin: 10px 0 0; color: var(--color-forest-green); font-size: 13px; line-height: 1.5; }
 .form-error { color: var(--color-ink); }
 .waitlist-form button:disabled { cursor: wait; opacity: .65; }
-.site-footer { display: flex; justify-content: space-between; padding-block: 22px 30px; border-top: 1px solid var(--rule); color: var(--color-stone); }
+.site-footer { display: flex; justify-content: space-between; padding-block: 22px 30px; border-top: 1px solid var(--rule); color: var(--color-stone); scroll-snap-align: end; }
+
+@media (max-width: 900px) {
+  .workflow-section { grid-template-columns: 1fr; gap: 40px; padding: 78px 40px 96px; }
+  .workflow-stage { width: min(72vw, 260px); height: auto; aspect-ratio: 260 / 529; }
+  .workflow-frame { width: 100%; height: auto; }
+}
 
 @media (max-width: 760px) {
   .content-width { width: min(100% - 40px, 620px); }
