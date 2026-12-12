@@ -1,7 +1,5 @@
 import hashlib
 from pathlib import Path
-from fastapi import HTTPException
-import requests
 import httpx
 
 from vouch.config import settings
@@ -10,12 +8,6 @@ from vouch.logger import get_logger
 from vouch.preprocessing.models import CanonicalMessage
 from vouch.utils import delete_from_path, retry
 
-"""
-TODOs:
-    - Finish telegram media fetch
-    - Fix MediaDownloadMetadata schema to consider telegram
-"""
-
 logger = get_logger(__file__)
 
 MEDIA_SAVE_DIR = Path(__file__).parent / "downloads"
@@ -23,27 +15,26 @@ MEDIA_SAVE_DIR.mkdir(parents=True, exist_ok=True)
 
 @retry(max_attempts=3)
 async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
-    headers = {
-        "Authorization": f"Bearer {settings.whatsapp_access_token}"
-    }
+    headers = {}
+    if metadata.url.startswith("https://graph.facebook.com/"):
+        headers["Authorization"] = f"Bearer {settings.whatsapp_access_token}"
 
     try:
-        client = httpx.AsyncClient()
-        async with client.stream("GET", metadata.url, headers=headers, timeout=60) as response:
-            response.raise_for_status()
+        async with httpx.AsyncClient() as client:
+            async with client.stream("GET", metadata.url, headers=headers, timeout=60) as response:
+                response.raise_for_status()
 
-            hasher = hashlib.sha256()
+                hasher = hashlib.sha256()
 
-            with open(file_path, "wb") as file:
-                async for chunk in response.aiter_bytes(1024*1024):
-                    if chunk:
-                        hasher.update(chunk)
-                        file.write(chunk)
+                with open(file_path, "wb") as file:
+                    async for chunk in response.aiter_bytes(1024*1024):
+                        if chunk:
+                            hasher.update(chunk)
+                            file.write(chunk)
 
-            if metadata.sha256 is not None:
                 actual = hasher.hexdigest()
 
-                if actual != metadata.sha256:
+                if metadata.sha256 is not None and actual != metadata.sha256:
                     logger.error(
                         "artifact integrity verification failed",
                         extra={"event": "media.integrity_failed", "component": "router", "reason_code": "integrity_mismatch"},
@@ -53,10 +44,14 @@ async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
 
                 return True
 
-    except HTTPException as e:
+    except (httpx.HTTPError, OSError) as e:
         logger.error(
             "failed to download media artifact",
-            extra={"event": "media.download_failed", "component": "router", "error_category": type(e).__name__},
+            extra={
+                "event": "media.download_failed",
+                "component": "router",
+                "error_category": type(e).__name__,
+            },
         )
         return False
 
@@ -70,6 +65,10 @@ async def _request_telegram_media_download(media_id: str) -> MediaDownloadMetada
 
         response.raise_for_status()
         data = response.json()
+        result = data.get("result") if data.get("ok") else None
+        file_path = result.get("file_path") if isinstance(result, dict) else None
+        if not file_path:
+            return None
 
         if response.status_code == 200:
             logger.info(
@@ -77,9 +76,13 @@ async def _request_telegram_media_download(media_id: str) -> MediaDownloadMetada
                 extra={"event": "media.metadata_received", "component": "router", "media_id": media_id},
             )
 
-        return MediaDownloadMetadata.model_validate(data)
+        return MediaDownloadMetadata(
+            url=f"https://api.telegram.org/file/bot{settings.telegram_bot_token}/{file_path}",
+            file_size=result.get("file_size", 0),
+            id=media_id,
+        )
 
-    except requests.HTTPError as e:
+    except (httpx.HTTPError, ValueError, TypeError) as e:
         logger.error(
             "failed to fetch media download metadata",
             extra={"event": "media.metadata_failed", "component": "router", "error_category": type(e).__name__},
@@ -107,7 +110,7 @@ async def _request_whatsapp_media_download(media_id: str) -> MediaDownloadMetada
 
         return MediaDownloadMetadata.model_validate(data)
 
-    except requests.HTTPError as e:
+    except (httpx.HTTPError, ValueError, TypeError) as e:
         logger.error(
             "failed to fetch media download metadata",
             extra={"event": "media.metadata_failed", "component": "router", "error_category": type(e).__name__},
@@ -127,6 +130,12 @@ async def download_media(msg: IncomingMessage, canonical_msg: CanonicalMessage):
         # No modalities, route to main text branch later
         return
 
+    if msg.channel == Channel.WEB:
+        for media in msg.media:
+            if media.file_path is None:
+                media.status = "failed"
+        return
+
     try:
         for media in msg.media:
             metadata = await request_media_download(msg.channel, media.file_id)
@@ -137,8 +146,8 @@ async def download_media(msg: IncomingMessage, canonical_msg: CanonicalMessage):
                 )
                 continue
 
-            modality = canonical_msg.modalities[media.file_id]
-            file_downloaded = await fetch_media(metadata, MEDIA_SAVE_DIR / media.file_name)
+            file_name = media.file_name or media.file_id
+            file_downloaded = await fetch_media(metadata, MEDIA_SAVE_DIR / file_name)
 
             if not file_downloaded:
                 media.status = "failed"
@@ -149,7 +158,7 @@ async def download_media(msg: IncomingMessage, canonical_msg: CanonicalMessage):
                 continue
 
             media.status = "downloaded"
-            media.file_path = MEDIA_SAVE_DIR / media.file_name
+            media.file_path = MEDIA_SAVE_DIR / file_name
 
     except Exception as e:
         logger.error(

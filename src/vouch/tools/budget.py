@@ -15,16 +15,15 @@ class BudgetManager:
             return False
 
         async with self.session_factory() as session:
-            async with session.begin():
-                try:
-                    # Check tool budget
+            try:
+                async with session.begin():
                     investigation_budget = (
                         await session.execute(
                             update(Investigations).where(
                                 Investigations.investigation_id == investigation_id,
-                                Investigations.tool_calls_used < Investigations.tool_call_limit
+                                Investigations.tool_calls_used < Investigations.tool_call_limit,
                             ).values(
-                                tool_calls_used=Investigations.tool_calls_used + 1
+                                tool_calls_used=Investigations.tool_calls_used + 1,
                             ).returning(Investigations.tool_calls_used)
                         )
                     ).scalar_one_or_none()
@@ -37,23 +36,25 @@ class BudgetManager:
                             insert(InvestigationToolBudgets).values(
                                 investigation_id=investigation_id,
                                 tool_name=tool_name,
-                                tool_calls_used=1
+                                tool_calls_used=1,
                             ).on_conflict_do_update(
-                                index_elements=[InvestigationToolBudgets.investigation_id, InvestigationToolBudgets.tool_name],
+                                index_elements=[
+                                    InvestigationToolBudgets.investigation_id,
+                                    InvestigationToolBudgets.tool_name,
+                                ],
                                 set_={
-                                    "calls_used": InvestigationToolBudgets.tool_calls_used + 1,
-                                    "updated_at": func.now()
+                                    "tool_calls_used": InvestigationToolBudgets.tool_calls_used + 1,
+                                    "updated_at": func.now(),
                                 },
-                                where=InvestigationToolBudgets.tool_calls_used < limit
+                                where=InvestigationToolBudgets.tool_calls_used < limit,
                             ).returning(InvestigationToolBudgets.tool_calls_used)
                         )
                     ).scalar_one_or_none()
 
                     if tool_budget is None:
-                        # budget exceeded, halt the investigation
                         raise BudgetExceeded
 
-                    return True
+            except BudgetExceeded:
+                return False
 
-                except BudgetExceeded:
-                    return True
+            return True

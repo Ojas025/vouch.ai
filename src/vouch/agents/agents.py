@@ -4,15 +4,15 @@ from uuid import UUID, uuid4
 import datetime
 
 from langgraph.types import Send
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from vouch.agents.llm import LLMClient
 from vouch.agents.middlewares.tool_call import ToolCallMiddleware
-from vouch.agents.models import AgentRole, EvidenceCandidateBatch, Hypotheses, InvestigationState, Status, Synthesis, Task, TaskExecutionInput, TaskPlan, VerifierAssessment, WorkerResult
+from vouch.agents.models import AgentRole, EntityCandidate, EvidenceCandidateBatch, HypothesesOutput, InvestigationState, OrchestratorOutput, Status, Synthesis, SynthesisOutput, Task, TaskExecutionInput, TaskPlan, VerifierOutput, WorkerResult
 from vouch.agents.registry import PROFILES, TOOLSETS
 from vouch.agents.utils import load_prompt
 from vouch.context import WorkerContext
-from vouch.db.models import Artifacts, Entities, Ledger, ToolCalls
+from vouch.db.models import Artifacts, Entities, EntityAcquisitions, NodeExecutions, Submission, TaskRecords, ToolCalls
 from vouch.decision import DecisionRecord, DecisionStatus, Verdict
 from vouch.ledger.models import Evidence, EvidenceDraft
 from vouch.logger import get_logger
@@ -78,10 +78,11 @@ def build_agent(ctx: WorkerContext, role: AgentRole):
         context_schema=AgentRuntimeContext
     )
 
-async def materialize_drafts(ctx, investigation_id: UUID, candidates: EvidenceCandidateBatch, task: Task):
+async def materialize_drafts(ctx, submission_id: UUID, investigation_id: UUID, node_execution_id: UUID, candidates: EvidenceCandidateBatch, task: Task):
     drafts: list[EvidenceDraft] = []
     refs: dict[str, set[str]] = {}
-    entity_pairs: set[tuple] = set()
+    entity_candidates: dict[tuple[str, str], EntityCandidate] = {}
+    entity_source_refs: dict[tuple[str, str], list] = {}
 
     for candidate in candidates.candidates:
         for ref in candidate.source_refs:
@@ -89,31 +90,80 @@ async def materialize_drafts(ctx, investigation_id: UUID, candidates: EvidenceCa
 
         for entity in candidate.entity_candidates:
             normalized_value = normalize_entity(entity.entity_type, entity.observed_value)
-            entity_pairs.add((entity.entity_type, normalized_value))
-
-    rows = [{
-        "entity_type": entity_type,
-        "normalized_value": normalized_value
-    } for entity_type, normalized_value in entity_pairs]
+            key = (entity.entity_type.value, normalized_value)
+            entity_candidates[key] = entity
+            entity_source_refs.setdefault(key, []).extend(entity.source_refs)
 
     valid_refs: dict[str, set[str]] = {}
     id_column = {
+        "submission": Submission.id,
         "artifact": Artifacts.artifact_id,
         "tool_call": ToolCalls.tool_call_id,
-        "evidence": Ledger.evidence_id,
+        "entity": Entities.entity_id,
     }
+    entity_ids: dict[tuple[str, str], UUID] = {}
 
     async with ctx.session_factory() as session:
-        if rows:
-            stmt = insert(Entities).values(rows).on_conflict_do_nothing()
-            await session.execute(stmt)
+        for (entity_type, identity_key), entity in entity_candidates.items():
+            await session.execute(
+                insert(Entities).values(
+                    entity_type=entity_type,
+                    investigation_id=investigation_id,
+                    payload={"observed_value": entity.observed_value},
+                    identity_key=identity_key,
+                ).on_conflict_do_nothing(
+                    index_elements=[
+                        Entities.investigation_id,
+                        Entities.entity_type,
+                        Entities.identity_key,
+                    ]
+                )
+            )
+
+            entity_id = await session.scalar(
+                select(Entities.entity_id).where(
+                    Entities.investigation_id == investigation_id,
+                    Entities.entity_type == entity_type,
+                    Entities.identity_key == identity_key,
+                )
+            )
+            if entity_id is None:
+                raise RuntimeError("Materialized entity could not be loaded")
+            entity_ids[(entity_type, identity_key)] = entity_id
 
         for source_type, source_ids in refs.items():
+            if source_type not in id_column:
+                continue
             column = id_column[source_type]
+            source_uuids = [UUID(source_id) for source_id in source_ids]
             result = await session.scalars(
-                select(column).where(column.in_(source_ids))
+                select(column).where(column.in_(source_uuids))
             )
             valid_refs[source_type] = {str(source_id) for source_id in result.all()}
+
+        for entity_type, entity in entity_candidates.items():
+            materialized_entity_id = entity_ids[entity_type]
+            for source_ref in entity_source_refs[entity_type]:
+                source_id = UUID(source_ref.source_id)
+                source_column = {
+                    "submission": "source_submission_id",
+                    "artifact": "source_artifact_id",
+                    "tool_call": "source_tool_call_id",
+                    "entity": "source_entity_id",
+                }.get(source_ref.source_type)
+                if source_column is None:
+                    continue
+
+                await session.execute(
+                    insert(EntityAcquisitions).values(
+                        investigation_id=investigation_id,
+                        entity_id=materialized_entity_id,
+                        acquisition_type="extracted",
+                        node_execution_id=node_execution_id,
+                        context={"source_ref": source_ref.source_id},
+                        **{source_column: source_id},
+                    )
+                )
 
         await session.commit()
 
@@ -124,23 +174,39 @@ async def materialize_drafts(ctx, investigation_id: UUID, candidates: EvidenceCa
         ]
 
         existing = {
-            (e.entity_type, normalize_entity(e.entity_type, e.observed_value))
+            (e.entity_type.value, normalize_entity(e.entity_type, e.observed_value))
             for e in candidate.entity_candidates
         }
 
         en = [
-            EntityRef(type=entity_type, normalized_value=normalized_value)
-            for entity_type, normalized_value in entity_pairs
+            EntityRef(
+                type=entity.entity_type,
+                normalized_value=normalized_value,
+            )
+            for (entity_type, normalized_value), entity in entity_candidates.items()
             if (entity_type, normalized_value) in existing
+        ]
+
+        linked_entity_ids = [
+            entity_ids[(entity.entity_type.value, normalize_entity(entity.entity_type, entity.observed_value))]
+            for entity in candidate.entity_candidates
+        ]
+        tool_call_refs = [
+            UUID(ref.source_id)
+            for ref in sr
+            if ref.source_type == "tool_call"
         ]
 
         drafts.append(EvidenceDraft(
             investigation_id=investigation_id,
             kind=candidate.kind,
-            payload=candidate.payload,
+            payload=candidate.finding,
             source_refs=sr,
             entity_refs=en,
+            entity_ids=linked_entity_ids,
+            node_execution_id=node_execution_id,
             task_id=task.task_id,
+            tool_call_id=tool_call_refs[0] if tool_call_refs else None,
             trust=TrustLevel.UNTRUSTED_ARTIFACT,
             provenance=Provenance(
                 producer_type="AGENT",
@@ -168,6 +234,10 @@ def validate_and_accept_drafts(drafts: list[EvidenceDraft]) -> list[Evidence]:
 
         if not draft.payload.strip():
             logger.warning(f"Draft {draft} has an empty payload. Skipping.")
+            continue
+
+        if draft.node_execution_id is None:
+            logger.warning(f"Draft {draft} has no node execution provenance. Skipping.")
             continue
 
         # Additional validation logic can be added here (e.g., schema checks, trust level checks)
@@ -241,48 +311,94 @@ async def build_graph(ctx: WorkerContext):
         for role in AgentRole
     }
 
+    async def run_persisted_node(node_name: str, investigation_id: UUID, operation, task_id: UUID | None = None):
+        started_at = datetime.datetime.now(datetime.timezone.utc)
+        async with ctx.session_factory() as session:
+            async with session.begin():
+                node_execution_id = (
+                    await session.execute(
+                        insert(NodeExecutions).values(
+                            investigation_id=investigation_id,
+                            node_name=node_name,
+                            task_id=task_id,
+                            status="running",
+                            started_at=started_at,
+                        ).returning(NodeExecutions.node_execution_id)
+                    )
+                ).scalar_one()
+
+        try:
+            result = await operation(node_execution_id)
+        except BaseException:
+            status = "failed"
+            raise
+        else:
+            status = "completed"
+            return result
+        finally:
+            async with ctx.session_factory() as session:
+                async with session.begin():
+                    await session.execute(
+                        update(NodeExecutions)
+                        .where(NodeExecutions.node_execution_id == node_execution_id)
+                        .values(
+                            status=status,
+                            finished_at=datetime.datetime.now(datetime.timezone.utc),
+                        )
+                    )
+
     async def execute_task(state: TaskExecutionInput):
         task: Task = state["task"]
 
-        # Select corresponding agent
-        agent = agents[task.assigned_to]
+        async def operation(node_execution_id: UUID):
+            agent = agents[task.assigned_to]
+            result = await agent.ainvoke(
+                {
+                    "messages": [{
+                        "role": "user", "content": task.model_dump_json(indent=2)
+                    }]
+                },
+                context=AgentRuntimeContext(
+                    investigation_id=state["investigation_id"],
+                    agent_role=task.assigned_to,
+                    task_id=task.task_id,
+                ),
+            )
 
-        # Invoke the agent
-        result = await agent.ainvoke(
-            {
-                "messages": [{
-                    "role": "user", "content": task.model_dump_json(indent=2)
-                }]
-            },
-            context=AgentRuntimeContext(
-                investigation_id=state["investigation_id"],
-                agent_role=task.assigned_to,
-                task_id=task.task_id,
-            ),
+            batch = EvidenceCandidateBatch.model_validate(result["structured_response"])
+            drafts = await materialize_drafts(
+                ctx,
+                state["submission_id"],
+                state["investigation_id"],
+                node_execution_id,
+                batch,
+                task,
+            )
+
+            return {
+                "drafts": drafts,
+                "worker_results": [WorkerResult(
+                    task_id=task.task_id,
+                    agent=task.assigned_to,
+                    status=Status.COMPLETED,
+                    candidate_count=len(batch.candidates),
+                    errors=[],
+                )],
+            }
+
+        return await run_persisted_node(
+            task.assigned_to.value,
+            state["investigation_id"],
+            operation,
+            task.task_id,
         )
-
-        batch: EvidenceCandidateBatch = result["structured_response"] # EvidenceCandidateBatch
-        drafts: list[EvidenceDraft] = await materialize_drafts(ctx, state["investigation_id"], batch, task)
-
-        worker_result = WorkerResult(
-            task_id=task.task_id,
-            agent= task.assigned_to,
-            status=Status.COMPLETED,
-            candidate_count=len(batch.candidates),
-            errors=[]
-        )
-
-        return {
-            "drafts": drafts,
-            "worker_results": [worker_result]
-        }
 
     async def ledger_writer(state: InvestigationState):
         try:
             drafts = state["drafts"]
 
             accepted: list[Evidence] = validate_and_accept_drafts(drafts)
-            _ = ctx.ledger.append_evidence_batch(accepted)
+            await ctx.ledger.append_evidence_batch(accepted)
 
         except Exception as e:
             logger.exception(f"Error writing to ledger: {state['investigation_id']}\nError: {str(e)}")
@@ -294,161 +410,153 @@ async def build_graph(ctx: WorkerContext):
 
         }
 
-    def hypothesis(state: InvestigationState):
-        result = agents[AgentRole.HYPOTHESIS_AGENT].invoke(
-            {
-                "messages": [{
-                    "role": "user",
-                    "content": "Generate hypotheses based on the following evidence: {}".format(
-                        state["accepted_evidences"],
-                    )
-                }]
-            },
-            context=AgentRuntimeContext(
-                investigation_id=state["investigation_id"],
-                agent_role=AgentRole.HYPOTHESIS_AGENT,
-            ),
-        )
-
-        hypotheses: list[Hypotheses] = result["structured_response"]["hypotheses"]
-
-        return {
-            "hypotheses": hypotheses
-        }
-
-    def verifier(state: InvestigationState):
-        result = agents[AgentRole.VERIFIER].invoke(
-            {
-                "messages": [{
-                    "role": "user",
-                    "content": "Verify the following evidence: {} and hypotheses: {}\n\nOriginal request: {}".format(
-                        state["accepted_evidences"],
-                        state["hypotheses"],
-                        state["original_request"]
-                    )
-                }]
-            },
-            context=AgentRuntimeContext(
-                investigation_id=state["investigation_id"],
-                agent_role=AgentRole.VERIFIER,
-            ),
-        )
-
-        assessments: list[VerifierAssessment] = result["structured_response"]["verifier_assessments"]
-        verdict: Verdict | None = result["structured_response"]["verdict"]
-
-        return {
-            "verdict": verdict,
-            "hypotheses": [],
-            "accepted_evidences": [],
-            "verifier_assessments": assessments
-        }
-
-    def synthesis(state: InvestigationState):
-        result = agents[AgentRole.SYNTHESIS].invoke(
-            {
-                "messages": [{
-                    "role": "user",
-                    "content": "Based on the following verdict, it's supporting and refuting claims, and the original request, synthesize a final report: {}".format(
-                        state["verdict"],
-                    )
-                }]
-            },
-            context=AgentRuntimeContext(
-                investigation_id=state["investigation_id"],
-                agent_role=AgentRole.SYNTHESIS,
-            ),
-        )
-
-        response = result["structured_response"]["response"]
-
-        # persist the synthesis to the ledger or database if needed
-
-        return {
-            "synthesis": Synthesis(
-                decision=DecisionRecord(
-                    decision_id=uuid4(),
+    async def hypothesis(state: InvestigationState):
+        async def operation(_: UUID):
+            result = await agents[AgentRole.HYPOTHESIS_AGENT].ainvoke(
+                {
+                    "messages": [{
+                        "role": "user",
+                        "content": "Generate hypotheses based on the following evidence: {}".format(
+                            state["accepted_evidences"],
+                        )
+                    }]
+                },
+                context=AgentRuntimeContext(
                     investigation_id=state["investigation_id"],
-                    status=DecisionStatus("decided") if result["structured_response"]["decision"] != "inconclusive" else DecisionStatus("insufficient_evidence"),
-                    verdicts=[state["verdict"]] if state["verdict"] else [],
-                    resolved_hypotheses_ids=[],
-                    unresolved_hypotheses_ids=[],
-                    contradictions=[],
-                    evidence_confidence="medium",  # Placeholder, should be computed
-                    evidence_freshness="mixed",  # Placeholder, should be computed
-                    decided_at=datetime.datetime.utcnow()
+                    agent_role=AgentRole.HYPOTHESIS_AGENT,
                 ),
-                response=response
             )
-        }
+            structured = HypothesesOutput.model_validate(result["structured_response"])
+            return {"hypotheses": structured.hypotheses}
 
-    def orchestrator(state: InvestigationState):
-        if state["iterations"] == 0:
-            msg = state["original_request"]
-        else:
-            msg = "Original request: {}\n\nCurrent findings: {}".format(
-                state["original_request"],
-                state["verifier_assessments"]
+        return await run_persisted_node("hypotheses_agent", state["investigation_id"], operation)
+
+    async def verifier(state: InvestigationState):
+        async def operation(_: UUID):
+            result = await agents[AgentRole.VERIFIER].ainvoke(
+                {
+                    "messages": [{
+                        "role": "user",
+                        "content": "Verify the following evidence: {} and hypotheses: {}\n\nOriginal request: {}".format(
+                            state["accepted_evidences"],
+                            state["hypotheses"],
+                            state["original_request"]
+                        )
+                    }]
+                },
+                context=AgentRuntimeContext(
+                    investigation_id=state["investigation_id"],
+                    agent_role=AgentRole.VERIFIER,
+                ),
             )
+            structured = VerifierOutput.model_validate(result["structured_response"])
+            return {
+                "verdict": structured.verdict,
+                "hypotheses": [],
+                "accepted_evidences": [],
+                "verifier_assessments": structured.verifier_assessments,
+            }
 
-        # Invoke the orchestrator agent
-        result = agents[AgentRole.ORCHESTRATOR].invoke(
-            {
-                "messages": [{
-                    "role": "user",
-                    "content": (msg)
-                }]
-            },
-            context=AgentRuntimeContext(
-                investigation_id=state["investigation_id"],
-                agent_role=AgentRole.ORCHESTRATOR,
-            ),
-        )
+        return await run_persisted_node("verifier", state["investigation_id"], operation)
 
-        tasks = result["structured_response"]["tasks"]
-
-        # Validate the propose task-set
-        # Add reason for any rejected or empty taskset: budget, recursion, timeout, etc.
-        if not tasks:
-            logger.warning(
-                "Orchestrator produced no tasks for investigation",
-                extra={
-                    "investigation_id": state["investigation_id"],
-                    "reason": result["structured_response"]["disposition"]
-                }
+    async def synthesis(state: InvestigationState):
+        async def operation(_: UUID):
+            result = await agents[AgentRole.SYNTHESIS].ainvoke(
+                {
+                    "messages": [{
+                        "role": "user",
+                        "content": "Based on the following verdict, it's supporting and refuting claims, and the original request, synthesize a final report: {}".format(
+                            state["verdict"],
+                        )
+                    }]
+                },
+                context=AgentRuntimeContext(
+                    investigation_id=state["investigation_id"],
+                    agent_role=AgentRole.SYNTHESIS,
+                ),
             )
+            structured = SynthesisOutput.model_validate(result["structured_response"])
+            return {
+                "synthesis": Synthesis(
+                    decision=DecisionRecord(
+                        decision_id=uuid4(),
+                        investigation_id=state["investigation_id"],
+                        status=DecisionStatus.DECIDED if structured.decision != "inconclusive" else DecisionStatus.INSUFFICIENT_EVIDENCE,
+                        verdicts=[state["verdict"]] if state["verdict"] else [],
+                        resolved_hypotheses_ids=[],
+                        unresolved_hypotheses_ids=[],
+                        contradictions=[],
+                        evidence_confidence="medium",
+                        evidence_freshness="mixed",
+                        decided_at=datetime.datetime.now(datetime.timezone.utc),
+                    ),
+                    response=structured.response,
+                )
+            }
+
+        return await run_persisted_node("synthesis", state["investigation_id"], operation)
+
+    async def orchestrator(state: InvestigationState):
+        async def operation(node_execution_id: UUID):
+            if state["iterations"] == 0:
+                msg = state["original_request"]
+            else:
+                msg = "Original request: {}\n\nCurrent findings: {}".format(
+                    state["original_request"],
+                    state["verifier_assessments"]
+                )
+
+            result = await agents[AgentRole.ORCHESTRATOR].ainvoke(
+                {
+                    "messages": [{
+                        "role": "user",
+                        "content": msg,
+                    }]
+                },
+                context=AgentRuntimeContext(
+                    investigation_id=state["investigation_id"],
+                    agent_role=AgentRole.ORCHESTRATOR,
+                ),
+            )
+            structured = OrchestratorOutput.model_validate(result["structured_response"])
+            tasks = structured.tasks if validate_tasks(structured.tasks) else []
+            disposition = structured.disposition if tasks or not structured.tasks else "malformed_tasks"
+
+            if not tasks:
+                logger.warning(
+                    "Orchestrator produced no actionable tasks",
+                    extra={
+                        "investigation_id": state["investigation_id"],
+                        "reason": disposition,
+                    },
+                )
+            else:
+                async with ctx.session_factory() as session:
+                    async with session.begin():
+                        for task in tasks:
+                            await session.execute(
+                                insert(TaskRecords).values(
+                                    task_id=task.task_id,
+                                    investigation_id=state["investigation_id"],
+                                    orchestrator_node_execution_id=node_execution_id,
+                                    assigned_to=task.assigned_to.value,
+                                    objective=task.objective,
+                                    scoped_refs=list(task.scoped_refs),
+                                    limits=task.limits.model_dump(mode="json") if task.limits else None,
+                                )
+                            )
 
             return {
                 "task_plan": TaskPlan(
                     investigation_id=state["investigation_id"],
-                    tasks=[],
-                    disposition=result["structured_response"]["disposition"]
+                    tasks=tasks,
+                    disposition=disposition,
                 ),
-                "iterations": state["iterations"] + 1
+                "orchestrator_node_execution_id": node_execution_id,
+                "iterations": state["iterations"] + 1,
             }
 
-        if not validate_tasks(tasks):
-            logger.warning(f"Orchestrator produced invalid tasks for investigation {state['investigation_id']}")
-            return {
-                "task_plan": TaskPlan(
-                    investigation_id=state["investigation_id"],
-                    tasks=[],
-                    disposition="malformed_tasks"
-                ),
-                "iterations": state["iterations"] + 1
-            }
-
-        # Enforce task limits and policy
-
-        # Return task batch and update history
-        return {
-            "task_plan": TaskPlan(
-                investigation_id=state["investigation_id"],
-                tasks=tasks,
-                disposition=result["structured_response"]["disposition"]
-            ),
-            "iterations": state["iterations"] + 1
-        }
+        return await run_persisted_node("orchestrator", state["investigation_id"], operation)
 
     def delegate_tasks(state: InvestigationState):
         plan = state["task_plan"]
@@ -460,6 +568,7 @@ async def build_graph(ctx: WorkerContext):
         return [
             Send("execute_task", {
                 "investigation_id": state["investigation_id"],
+                "submission_id": state["submission_id"],
                 "task": task,
                 "input_message": state["original_request"]
             })

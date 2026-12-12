@@ -209,6 +209,7 @@ def _adapt_web(raw_payload: dict[str, Any], submission_id: str, investigation_id
             mime_type=att.get("mime_type", ""),
             file_size_bytes=att.get("file_size_bytes", 0),
             sha256=att.get("sha256"),
+            file_path=att.get("file_path"),
             status='pending'
         )
         for att in raw_payload.get("attachments", [])

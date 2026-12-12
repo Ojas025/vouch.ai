@@ -7,7 +7,6 @@ import hashlib
 from dotenv import load_dotenv
 import asyncio
 
-from hypothesis.internal.cache import V
 from pydantic import ValidationError
 from vouch.api.ingestion import IngestionResult, WebhookIngestionService
 from vouch.api.models import TelegramWebhookRequest, WebInvestigationRequest, WhatsAppWebhookRequest
@@ -144,6 +143,9 @@ async def telegram_webhook(request: Request):
 
     except (json.JSONDecodeError, UnicodeDecodeError, ValidationError):
         raise HTTPException(status_code=400)
+
+    if "message" not in raw_payload:
+        return {"ok": True, "ignored": True}
 
     provider_event_id = str(payload.update_id)
 

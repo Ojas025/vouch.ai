@@ -30,7 +30,9 @@ async def investigate(investigation_id: UUID, graph: CompiledStateGraph, msg: Ca
         logger.info("Initializing new investigation", extra={"event": "investigation.init", "investigation_id": str(investigation_id)})
         state = {
             "investigation_id": investigation_id,
+            "submission_id": submission_id,
             "task_plan": None,
+            "orchestrator_node_execution_id": None,
             "hypotheses": [],
             "accepted_evidences": [],
             "verifier_assessments": [],

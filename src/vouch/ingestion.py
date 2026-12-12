@@ -14,7 +14,7 @@ class Channel(str, Enum):
 class MediaDownloadMetadata(BaseModel):
     url: str = ""
     mime_type: str = ""
-    sha256: str = ""
+    sha256: str | None = None
     file_size: int = 0
     id: str = ""
 

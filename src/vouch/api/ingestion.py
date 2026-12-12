@@ -1,3 +1,6 @@
+import json
+from collections.abc import Mapping
+
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -7,6 +10,17 @@ from vouch.logger import get_logger
 from vouch.observability.propagation import capture_trace_context
 
 logger = get_logger(__file__)
+
+
+def encode_submission_payload(payload: Mapping) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def decode_submission_payload(payload: str | Mapping) -> dict:
+    decoded = json.loads(payload) if isinstance(payload, str) else payload
+    if not isinstance(decoded, Mapping):
+        raise ValueError("submission payload must decode to a mapping")
+    return dict(decoded)
 
 class IngestionResult(BaseModel):
     submission_id: str
@@ -30,7 +44,7 @@ class WebhookIngestionService:
                         channel=channel,
                         provider_account_id=provider_account_id,
                         provider_event_id=provider_event_id,
-                        payload=payload,
+                        payload=encode_submission_payload(payload),
                         sha256_digest=payload_digest,
                         status="received",
                     ).on_conflict_do_nothing(

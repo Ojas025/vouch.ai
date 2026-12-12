@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from dotenv import load_dotenv
 
 from vouch import pipeline
+from vouch.api.ingestion import decode_submission_payload
 from vouch.agents.agents import build_graph
 from vouch.config import settings
 from vouch.context import WorkerContext, init_worker_context
@@ -37,7 +38,7 @@ logger = get_logger(__name__)
 class Investigation(BaseModel):
     investigation_id: UUID
     submission_id: UUID
-    payload: str
+    payload: dict
     sha256_digest: str
     reason: Literal["initial", "manual"] = "initial"
     status: str = "received"
@@ -239,7 +240,7 @@ class Worker:
                     investigation = Investigation(
                         investigation_id=investigation.investigation_id,
                         submission_id=investigation.submission_id,
-                        payload=investigation.payload,
+                        payload=decode_submission_payload(investigation.payload),
                         sha256_digest=investigation.sha256_digest,
                         reason="initial",
                         status=investigation.status,

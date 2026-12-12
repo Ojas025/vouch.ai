@@ -1,6 +1,7 @@
 import asyncio
 import time
 from typing import Any
+from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
@@ -46,7 +47,10 @@ class ToolGateway:
 
         self._halted: dict[str, Any] = {}
 
-    async def _get_or_update_tool_call(self, investigation_id: str, tool_call_id: str, tool_name: str, tool_version: str, agent_role: str, task_id: str, args: dict) -> ToolAdmissionResponse | None:
+    async def _get_or_update_tool_call(self, investigation_id: str, tool_call_id: str, tool_name: str, tool_version: str, agent_role: str, task_id: str, arguments: dict) -> ToolAdmissionResponse | None:
+        investigation_uuid = UUID(str(investigation_id))
+        tool_call_uuid = UUID(str(tool_call_id))
+        task_uuid = UUID(str(task_id)) if task_id else None
         logger.info(
             "Registering tool call",
             extra={
@@ -56,7 +60,6 @@ class ToolGateway:
                 "tool_version": tool_version,
                 "agent_role": agent_role,
                 "task_id": task_id,
-                "args": args,
             }
         )
 
@@ -65,24 +68,32 @@ class ToolGateway:
                 try:
                     result = await session.execute(
                         insert(ToolCalls).values(
-                            tool_call_id=tool_call_id,
+                            investigation_id=investigation_uuid,
+                            tool_call_id=tool_call_uuid,
                             tool_name=tool_name,
                             tool_version=tool_version,
                             agent_role=agent_role,
-                            task_id=task_id,
-                            args=args,
+                            task_id=task_uuid,
+                            arguments=arguments,
                             status="running",
-                            attempts=1
+                            attempts=1,
+                            is_error=True,
+                            result=None,
+                            duration_ms=0,
                         ).on_conflict_do_update(
                             index_elements=[
                                 "investigation_id",
                                 "tool_call_id",
-                                "task_id"
                             ],
                             set_={
                                 "attempts": ToolCalls.attempts + 1,
                                 "status": "running",
-                                "updated_at": func.now()
+                                "arguments": arguments,
+                                "is_error": True,
+                                "failure_reason": None,
+                                "result": None,
+                                "duration_ms": 0,
+                                "updated_at": func.now(),
                             },
                             where=(ToolCalls.status == "retryable_failed")
                         ).returning(ToolCalls.tool_call_id, ToolCalls.attempts, ToolCalls.status)
@@ -96,9 +107,8 @@ class ToolGateway:
                     # Conflict existed, not eligible for another attempt
                     existing = await session.scalar(
                         select(ToolCalls).where(
-                            ToolCalls.investigation_id == investigation_id,
-                            ToolCalls.tool_call_id == tool_call_id,
-                            ToolCalls.task_id == task_id
+                            ToolCalls.investigation_id == investigation_uuid,
+                            ToolCalls.tool_call_id == tool_call_uuid,
                         )
                     )
 
@@ -121,19 +131,18 @@ class ToolGateway:
                             "tool_version": tool_version,
                             "agent_role": agent_role,
                             "task_id": task_id,
-                            "args": args,
                         },
                         exc_info=True
                     )
                     raise e
 
     async def _update_tool_call_result(self, tool_call_id: str, elapsed_ms: float, result: Any = None, is_retryable: bool = False, failure_reason: ToolFailureReason | None = None):
+        tool_call_uuid = UUID(str(tool_call_id))
         logger.info(
             "Updating tool call result",
             extra={
                 "event": "tool_call.update_result",
                 "tool_call_id": tool_call_id,
-                "result": result,
                 "failure_reason": failure_reason,
                 "elapsed_ms": elapsed_ms,
             }
@@ -146,11 +155,13 @@ class ToolGateway:
                 try:
                     tool_call = (
                         await session.execute(
-                            update(ToolCalls).where(ToolCalls.tool_call_id == tool_call_id).values(
-                                result=result,
+                        update(ToolCalls).where(ToolCalls.tool_call_id == tool_call_uuid).values(
+                                result=result.model_dump(mode="json") if isinstance(result, BaseModel) else result,
+                                is_error=failure_reason is not None,
                                 failure_reason=failure_reason.value if failure_reason else None,
                                 status=status,
-                                elapsed_ms=elapsed_ms,
+                                duration_ms=round(elapsed_ms),
+                                completed_at=func.now(),
                                 updated_at=func.now(),
                             ).returning(ToolCalls.tool_call_id, ToolCalls.status)
                         )
@@ -175,7 +186,6 @@ class ToolGateway:
                         extra={
                             "event": "tool_call.update_result_failed",
                             "tool_call_id": tool_call_id,
-                            "result": result,
                             "failure_reason": failure_reason,
                             "elapsed_ms": elapsed_ms,
                         },
@@ -206,7 +216,15 @@ class ToolGateway:
 
         # Check Investigations if tool call was already made
         # If not, register tool call
-        resp = await self._get_or_update_tool_call(investigation_id, tool_call_id, req.tool_name, "1.0", req.agent_role, req.task_id, args=req.arguments)
+        resp = await self._get_or_update_tool_call(
+            investigation_id,
+            tool_call_id,
+            req.tool_name,
+            "1.0",
+            req.agent_role,
+            req.task_id,
+            arguments=req.arguments,
+        )
         if resp is not None and resp.is_permitted is False:
             if resp.status == "completed":
                 return ToolCallResponse(result=resp.result, tool_call_id=tool_call_id, elapsed_ms=0.0)
@@ -259,11 +277,15 @@ class ToolGateway:
 
         # Check investigation budget
         if self._halted.get(investigation_id, False):
-            is_halted = True
+            admitted = False
         else:
-            is_halted = await self.budget_manager.try_consume(investigation_id, tool_name=req.tool_name, limit=tool.max_calls_per_investigation)
+            admitted = await self.budget_manager.try_consume(
+                investigation_id,
+                tool_name=req.tool_name,
+                limit=tool.max_calls_per_investigation,
+            )
 
-        if is_halted:
+        if not admitted:
             self._halted[investigation_id] = True
 
             _emit(AuditEvent.INVESTIGATION_HALTED, investigation_id=investigation_id)

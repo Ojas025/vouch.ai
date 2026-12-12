@@ -13,6 +13,7 @@ from vouch.ledger.ledger import EvidenceLedger
 from vouch.logger import get_logger
 from vouch.queue.stream import EventStream
 from vouch.tools.gateway import ToolGateway
+from vouch.tools.budget import BudgetManager
 from vouch.tools.rate_limit import RateLimiter
 from vouch.tools.registry import ToolRegistry
 
@@ -36,10 +37,16 @@ async def init_worker_context() -> WorkerContext:
 
     session_factory = SessionLocal
     leases = LeaseManager(session_factory)
-    ledger = EvidenceLedger()
+    ledger = EvidenceLedger(session_factory)
     tool_registry = ToolRegistry()
     rate_limiter = RateLimiter(max_tokens=30, refill_rate=0.5)
-    tool_gateway = ToolGateway(tool_registry, rate_limiter, session_factory)
+    budget_manager = BudgetManager(session_factory)
+    tool_gateway = ToolGateway(
+        registry=tool_registry,
+        budget_manager=budget_manager,
+        rate_limiter=rate_limiter,
+        session_factory=session_factory,
+    )
 
     # psycopg conninfo takes a bare postgres:// URI; settings.postgres_url
     # carries the SQLAlchemy driver suffix (postgresql+psycopg://).

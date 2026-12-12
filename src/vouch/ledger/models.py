@@ -75,7 +75,9 @@ class Evidence(BaseModel):
     evidence_id: str
     investigation_id: UUID
 
-    node_execution_id: UUID
+    supersedes_evidence_id: UUID | None = None
+    supersession_reason: str | None = None
+    node_execution_id: UUID | None
     task_id: UUID | None = None
     tool_call_id: UUID | None = None
     entity_ids: list[UUID] = Field(default_factory=list)

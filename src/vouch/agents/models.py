@@ -145,7 +145,10 @@ class TaskPlan(BaseModel):
 
 class InvestigationState(TypedDict):
     investigation_id: UUID
+    submission_id: UUID
     original_request: str
+
+    orchestrator_node_execution_id: UUID | None
 
     task_plan: TaskPlan | None
     worker_results: Annotated[list[WorkerResult], operator.add]
@@ -166,8 +169,9 @@ class InvestigationState(TypedDict):
 
 class TaskExecutionInput(TypedDict):
     investigation_id: UUID
+    submission_id: UUID
     task: Task
-    input_message: dict
+    input_message: str
 
 class HypothesesOutput(BaseModel):
     hypotheses: list[Hypotheses] = Field(default_factory=list)

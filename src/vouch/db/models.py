@@ -248,19 +248,37 @@ class SupersessionReason(str, Enum):
 class Ledger(Base):
     __tablename__ = "evidence_ledger"
     __table_args__ = (
-        UniqueConstraint(
-            "investigation_id",
-            "dedupe_key",
-            name="uq_evidence_ledger_investigation_dedupe_key",
-        ),
         UniqueConstraint("investigation_id", "evidence_id", name="uq_evidence_investigation_id"),
         ForeignKeyConstraint(["investigation_id", "node_execution_id"], ["node_executions.investigation_id", "node_executions.node_execution_id"], name="fk_evidence_node_execution_investigation"),
         ForeignKeyConstraint(["investigation_id", "task_id"], ["tasks.investigation_id", "tasks.task_id"], name="fk_evidence_task_investigation"),
         ForeignKeyConstraint(["investigation_id", "tool_call_id"], ["tool_calls.investigation_id", "tool_calls.tool_call_id"], name="fk_evidence_tool_call_investigation"),
+        ForeignKeyConstraint(
+            ["investigation_id", "supersedes_evidence_id"],
+            ["evidence_ledger.investigation_id", "evidence_ledger.evidence_id"],
+            name="fk_evidence_supersession_investigation",
+        ),
 
         Index(
             "idx_evidence_ledger_investigation",
             "investigation_id",
+        ),
+
+        UniqueConstraint(
+            "supersedes_evidence_id",
+            name="uq_evidence_supersession",
+        ),
+
+        CheckConstraint(
+            "supersedes_evidence_id != evidence_id",
+            name="ck_evidence_no_self_supersession",
+        ),
+
+        CheckConstraint(
+            """
+            (supersedes_evidence_id IS NULL) =
+            (supersession_reason IS NULL)
+            """,
+            name="ck_evidence_supersession_consistency",
         ),
 
         Index("idx_evidence_ledger_task", "task_id"),
@@ -280,9 +298,19 @@ class Ledger(Base):
 
     # 1. What the evidence asserts
     payload: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_entities: Mapped[list["EvidenceEntities"]] = relationship(
+        back_populates="evidence",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
     trust: Mapped[str] = mapped_column(String(30), nullable=False)
     task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.task_id"), nullable=True)
+
+    # evidence supersedes another evidence
+    supersedes_evidence_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("evidence_ledger.evidence_id"), nullable=True)
+    supersession_reason: Mapped[SupersessionReason | None] = mapped_column(SAEnum(SupersessionReason), nullable=True)
+
     tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tool_calls.tool_call_id"), nullable=True)
     node_execution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("node_executions.node_execution_id"), nullable=False)
 
@@ -290,10 +318,6 @@ class Ledger(Base):
         DateTime(timezone=True),
         nullable=False,
     )
-
-
-    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
-    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -473,6 +497,7 @@ class Entities(Base):
 class TaskRecords(Base):
     __tablename__ = "tasks"
     __table_args__ = (UniqueConstraint("investigation_id", "task_id", name="uq_task_investigation_id"),)
+
     task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     investigation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("investigations.investigation_id"), nullable=False)
     orchestrator_node_execution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("node_executions.node_execution_id"), nullable=False)
@@ -484,6 +509,7 @@ class TaskRecords(Base):
 class NodeExecutions(Base):
     __tablename__ = "node_executions"
     __table_args__ = (UniqueConstraint("investigation_id", "node_execution_id", name="uq_node_execution_investigation_id"),)
+
     node_execution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid7)
     investigation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("investigations.investigation_id"), nullable=False)
     node_name: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -520,6 +546,10 @@ class EvidenceEntities(Base):
     investigation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("investigations.investigation_id"), primary_key=True)
     evidence_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     entity_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+
+    evidence: Mapped["Ledger"] = relationship(
+        back_populates="evidence_entities",
+    )
 
 class EvidenceRelationships(Base):
     __tablename__ = "evidence_relationships"
