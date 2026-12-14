@@ -252,33 +252,10 @@ class Ledger(Base):
         ForeignKeyConstraint(["investigation_id", "node_execution_id"], ["node_executions.investigation_id", "node_executions.node_execution_id"], name="fk_evidence_node_execution_investigation"),
         ForeignKeyConstraint(["investigation_id", "task_id"], ["tasks.investigation_id", "tasks.task_id"], name="fk_evidence_task_investigation"),
         ForeignKeyConstraint(["investigation_id", "tool_call_id"], ["tool_calls.investigation_id", "tool_calls.tool_call_id"], name="fk_evidence_tool_call_investigation"),
-        ForeignKeyConstraint(
-            ["investigation_id", "supersedes_evidence_id"],
-            ["evidence_ledger.investigation_id", "evidence_ledger.evidence_id"],
-            name="fk_evidence_supersession_investigation",
-        ),
 
         Index(
             "idx_evidence_ledger_investigation",
             "investigation_id",
-        ),
-
-        UniqueConstraint(
-            "supersedes_evidence_id",
-            name="uq_evidence_supersession",
-        ),
-
-        CheckConstraint(
-            "supersedes_evidence_id != evidence_id",
-            name="ck_evidence_no_self_supersession",
-        ),
-
-        CheckConstraint(
-            """
-            (supersedes_evidence_id IS NULL) =
-            (supersession_reason IS NULL)
-            """,
-            name="ck_evidence_supersession_consistency",
         ),
 
         Index("idx_evidence_ledger_task", "task_id"),
@@ -306,10 +283,6 @@ class Ledger(Base):
 
     trust: Mapped[str] = mapped_column(String(30), nullable=False)
     task_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.task_id"), nullable=True)
-
-    # evidence supersedes another evidence
-    supersedes_evidence_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("evidence_ledger.evidence_id"), nullable=True)
-    supersession_reason: Mapped[SupersessionReason | None] = mapped_column(SAEnum(SupersessionReason), nullable=True)
 
     tool_call_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tool_calls.tool_call_id"), nullable=True)
     node_execution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("node_executions.node_execution_id"), nullable=False)
@@ -554,6 +527,7 @@ class EvidenceEntities(Base):
 class EvidenceRelationships(Base):
     __tablename__ = "evidence_relationships"
     __table_args__ = (
+        UniqueConstraint("source_evidence_id", "target_evidence_id", name="uq_relationship"),
         CheckConstraint("relationship_type IN ('supports','contradicts','complements','supersedes')", name="ck_evidence_relationship_type"),
         CheckConstraint("source_evidence_id <> target_evidence_id", name="ck_evidence_relationship_not_self"),
         ForeignKeyConstraint(["investigation_id", "source_evidence_id"], ["evidence_ledger.investigation_id", "evidence_ledger.evidence_id"]),

@@ -126,12 +126,13 @@ async def whatsapp_webhook(request: Request):
         raise HTTPException(status_code=400)
 
     provider_event_id = messages[0].id
+    sender_number = messages[0].from_
 
     try:
         # persist to postgresql
         ingestion_result: IngestionResult = await ingestion_service.ingest(
             "whatsapp",
-            "0",
+            sender_number,
             provider_event_id,
             raw_payload,
             payload_digest,
@@ -172,13 +173,17 @@ async def telegram_webhook(request: Request):
     if "message" not in raw_payload:
         return {"ok": True, "ignored": True}
 
+    if payload.message is None or payload.message.from_ is None:
+        return {"ok": True, "ignored": True}
+
     provider_event_id = str(payload.update_id)
+    sender_id = str(payload.message.from_.id)
 
     try:
         # Transactional Outbox
         ingestion_result: IngestionResult = await ingestion_service.ingest(
             "telegram",
-            "0",
+            sender_id,
             provider_event_id,
             raw_payload,
             payload_digest,

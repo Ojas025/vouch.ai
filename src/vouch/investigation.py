@@ -1,27 +1,42 @@
 from datetime import timedelta
 from enum import StrEnum
-from typing import Any
+from uuid import UUID
 
+from pydantic import BaseModel
 from sqlalchemy import case, func, type_coerce, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.types import Interval
+
+from vouch.agents.models import SynthesisOutput
 from vouch.db.models import Investigations
+from vouch.ingestion import Channel
 from vouch.lease import Lease
 from vouch.logger import get_logger
 
 logger = get_logger(__name__)
+
 
 class ExecutionOutcome(StrEnum):
     COMPLETED = "completed"
     RETRY = "retry"
     DEAD = "dead"
 
+
 class InvalidLease(Exception):
     def __init__(self, message: str):
         self.message = message
         super().__init__(message)
 
-async def complete_investigation(result: Any, lease: Lease, session_factory) -> ExecutionOutcome:
+
+class InvestigationOutput(BaseModel):
+    synthesis: SynthesisOutput
+    submission_id: UUID
+    investigation_id: UUID
+    channel: Channel
+    status: ExecutionOutcome
+
+
+async def complete_investigation(result: InvestigationOutput, lease: Lease, session_factory) -> ExecutionOutcome:
     """Persist investigation outcome."""
     now = func.clock_timestamp()
 
@@ -44,7 +59,7 @@ async def complete_investigation(result: Any, lease: Lease, session_factory) -> 
                         lease_owner = None,
                         lease_expires_at = None,
                         lease_renewed_at = None,
-                        result = result,
+                        result = result.model_dump(mode="json"),
                         last_error = None,
                         not_before = None
                     ).returning(Investigations.status)
@@ -67,6 +82,7 @@ async def complete_investigation(result: Any, lease: Lease, session_factory) -> 
     except SQLAlchemyError:
         logger.exception("Investigation result persistence failed", extra={"event": "investigation.result_persist_failed", "component": "investigation", "outcome": "failure"})
         raise
+
 
 async def handle_failure(error: str, lease: Lease, retry_delay: float, session_factory) -> ExecutionOutcome:
     """Persist investigation failure"""

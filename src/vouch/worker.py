@@ -1,11 +1,12 @@
 import asyncio
 import time
 import json
-from typing import Any, Literal
+from typing import Literal
 
 from datetime import datetime
 from uuid import UUID
 from langgraph.graph.state import CompiledStateGraph
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from pydantic import BaseModel, ValidationError
 from redis import RedisError
 from sqlalchemy import select
@@ -19,7 +20,8 @@ from vouch.agents.agents import build_graph
 from vouch.config import settings
 from vouch.context import WorkerContext, init_worker_context
 from vouch.db.models import Investigations, Submission
-from vouch.investigation import ExecutionOutcome, InvalidLease, complete_investigation, handle_failure
+from vouch.ingestion import Channel
+from vouch.investigation import ExecutionOutcome, InvestigationOutput, InvalidLease, complete_investigation, handle_failure
 from vouch.lease import LeaseKeeper
 from vouch.logger import get_logger
 from vouch.observability.bootstrap import initialize_observability
@@ -27,6 +29,7 @@ from vouch.observability.context import bind_correlation
 from vouch.observability.propagation import extract_trace_context
 from vouch.observability.spans import SPAN_JOB_PROCESS, span
 from vouch.metrics import record_counter, record_duration
+from vouch.response import send_response_message
 from vouch.tools.tools.entity import aclose as close_entity_client
 from vouch.utils import uuid7
 
@@ -55,7 +58,6 @@ class Investigation(BaseModel):
 
     result: dict | None = None
     last_error: str | None = None
-
 
 async def get_or_create_investigation(session_factory: async_sessionmaker[AsyncSession], submission_id: str):
     """Create new Investigation or fetch existing under partial unique index."""
@@ -148,11 +150,21 @@ class Worker:
             try:
                 event = json.loads(fields["data"])
 
-                outcome: ExecutionOutcome = await self.process_job(message_id, event)
+                outcome, result = await self.process_job(message_id, event)
 
                 match outcome:
 
                     case ExecutionOutcome.COMPLETED:
+                        if result is None:
+                            raise RuntimeError("Completed investigation has no response result")
+
+                        await send_response_message(
+                            self.ctx.session_factory,
+                            result.submission_id,
+                            result.synthesis.response,
+                            result.channel,
+                        )
+
                         # acknowledge completion
                         logger.info("Job completed", extra={"event": "job.completed", "component": "worker", "job_id": message_id, "outcome": "completed"})
 
@@ -161,9 +173,17 @@ class Worker:
                         logger.warning("Job scheduled for retry", extra={"event": "job.retry_scheduled", "component": "worker", "job_id": message_id, "outcome": "retry"})
                         await self.ctx.stream.nack(settings.job_queue_group_name, message_id)
                         record_counter("vouch.jobs.retries", "Jobs scheduled for retry", attributes={"outcome": "retry"})
+
                         continue
 
                     case ExecutionOutcome.DEAD:
+                        await send_response_message(
+                            self.ctx.session_factory,
+                            UUID(str(event["submission_id"])),
+                            "There was an error processing your submission\nApologies for the inconvenience. Please contact support.",
+                            Channel(event["channel"]),
+                        )
+
                         # dead-letter -> acknowledge
                         logger.warning("Job exhausted retries", extra={"event": "job.dead", "component": "worker", "job_id": message_id, "outcome": "dead"})
                         record_counter("vouch.jobs.retries", "Jobs scheduled for retry", attributes={"outcome": "dead"})
@@ -224,7 +244,7 @@ class Worker:
                 )
                 continue
 
-    async def process_job(self, message_id: str, event) -> Any:
+    async def process_job(self, message_id: str, event) -> tuple[ExecutionOutcome, InvestigationOutput | None]:
         parent = extract_trace_context(event)
 
         logger.info(
@@ -272,13 +292,16 @@ class Worker:
                             "redelivered job already terminal; acking",
                             extra={"event": "job.already_terminal", "component": "worker", "worker_id": self.worker_id, "status": investigation.status},
                         )
-                        return ExecutionOutcome.COMPLETED
+                        if investigation.result is None:
+                            raise RuntimeError("Completed investigation has no persisted result")
+                        return ExecutionOutcome.COMPLETED, InvestigationOutput.model_validate(investigation.result)
+
                     if investigation.status == "dead" or investigation.attempts >= investigation.max_attempts:
                         logger.info(
                             "redelivered job already terminal; acking",
                             extra={"event": "job.already_terminal", "component": "worker", "worker_id": self.worker_id, "status": investigation.status},
                         )
-                        return ExecutionOutcome.DEAD
+                        return ExecutionOutcome.DEAD, None
 
                     # Acquire lease
                     lease = await self.ctx.leases.acquire(investigation.investigation_id, self.worker_id)
@@ -324,18 +347,23 @@ class Worker:
                             )
 
                         try:
-                            result = await processing
+                            result: InvestigationOutput = await processing
 
                         except Exception as e:
                             logger.exception("Pipeline execution failed")
                             outcome = await handle_failure(str(e), keeper.lease, 10.0, self.ctx.session_factory)
 
                         else:
+                            if not isinstance(self.graph.checkpointer, AsyncPostgresSaver):
+                                raise RuntimeError("Checkpointer is not initialized")
+
                             outcome = await complete_investigation(result, keeper.lease, self.ctx.session_factory)
+
+                            await self.graph.checkpointer.adelete_thread(str(investigation.investigation_id))
 
                         record_counter("vouch.jobs", "Jobs processed", attributes={"outcome": outcome.value})
                         record_duration("vouch.job.duration", "Job processing duration", (time.perf_counter() - started) * 1000)
-                        return outcome
+                        return outcome, result if outcome == ExecutionOutcome.COMPLETED else None
 
                     finally:
                         if processing and not processing.done():

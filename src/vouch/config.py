@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     whatsapp_secret: str = ""
     telegram_webhook_secret: str = ""
 
+    whatsapp_graph_api_version: str = ""
+    whatsapp_phone_number_id: str = ""
+
     tavily_api_key: str = ""
 
     abuse_ch_auth_key: str = ""

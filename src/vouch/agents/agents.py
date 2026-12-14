@@ -203,7 +203,6 @@ async def materialize_drafts(ctx, submission_id: UUID, investigation_id: UUID, n
 
         drafts.append(EvidenceDraft(
             investigation_id=investigation_id,
-            kind=candidate.kind,
             payload=candidate.finding,
             source_refs=sr,
             entity_refs=en,
@@ -253,7 +252,6 @@ def validate_and_accept_drafts(drafts: list[EvidenceDraft]) -> list[Evidence]:
             node_execution_id=draft.node_execution_id,
             task_id=draft.task_id,
             tool_call_id=draft.tool_call_id,
-            kind=draft.kind,
             payload=draft.payload,
             entity_ids=draft.entity_ids,
             trust=draft.trust,

@@ -2,12 +2,13 @@ from typing import Any
 from time import perf_counter
 from uuid import UUID
 
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph.state import CompiledStateGraph
-from vouch.agents.models import InvestigationState
+from vouch.agents.models import InvestigationState, SynthesisOutput
+from vouch.ingestion import Channel
 from vouch.docling import parse_attachments
 from vouch.downloader import download_media
 from vouch.ingestion import IncomingMessage
+from vouch.investigation import ExecutionOutcome, InvestigationOutput
 from vouch.logger import get_logger
 from vouch.metrics import record_counter, record_duration
 from vouch.observability.context import bind_correlation
@@ -19,8 +20,9 @@ from vouch.utils import retry
 
 logger = get_logger(__name__)
 
+
 @retry(max_attempts=3)
-async def investigate(investigation_id: UUID, graph: CompiledStateGraph, msg: CanonicalMessage):
+async def investigate(submission_id: UUID, investigation_id: UUID, graph: CompiledStateGraph, msg: CanonicalMessage) -> SynthesisOutput:
     snapshot = await graph.aget_state({
         "configurable": {
             "thread_id": str(investigation_id)
@@ -72,7 +74,7 @@ async def investigate(investigation_id: UUID, graph: CompiledStateGraph, msg: Ca
         return None
 
     # persist in db with investigation_id & status
-    return await graph.ainvoke(
+    result = await graph.ainvoke(
         state,
         config={
             "configurable": {
@@ -82,9 +84,12 @@ async def investigate(investigation_id: UUID, graph: CompiledStateGraph, msg: Ca
         },
         durability="sync"
     )
+    return SynthesisOutput.model_validate(result)
 
-async def run(graph: CompiledStateGraph, channel: str, submission_id: UUID, investigation_id: UUID, payload: Any):
+
+async def run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any) -> InvestigationOutput:
     started = perf_counter()
+
     with bind_correlation(
         submission_id=str(submission_id),
         investigation_id=str(investigation_id),
@@ -102,7 +107,7 @@ async def run(graph: CompiledStateGraph, channel: str, submission_id: UUID, inve
             record_duration("vouch.investigation.duration", "Investigation processing duration", (perf_counter() - started) * 1000)
 
 
-async def _run(graph: CompiledStateGraph, channel: str, submission_id: UUID, investigation_id: UUID, payload: Any):
+async def _run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any) -> InvestigationOutput:
     # adapt to IncomingMessage
     msg: IncomingMessage = adapt(channel, str(submission_id), str(investigation_id), payload)
 
@@ -124,23 +129,15 @@ async def _run(graph: CompiledStateGraph, channel: str, submission_id: UUID, inv
         # agentic reasoning
         # parallel fan-out
         # fan-in: single ledger writer
-        result = await investigate(investigation_id, graph, canonical_msg)
+        result = await investigate(submission_id, investigation_id, graph, canonical_msg)
 
-        # Remove temporary execution state
-        logger.info(
-            "Deleting temporary investigation state",
-            extra={
-                "event": "investigation.cleanup",
-                "investigation_id": str(investigation_id),
-            }
+        return InvestigationOutput(
+            synthesis=result,
+            submission_id=submission_id,
+            investigation_id=investigation_id,
+            channel=channel,
+            status=ExecutionOutcome.COMPLETED
         )
-        checkpointer = graph.checkpointer
-        if not isinstance(checkpointer, AsyncPostgresSaver):
-            raise RuntimeError("Checkpointer is not initialized")
-
-        await checkpointer.adelete_thread(str(investigation_id))
-
-        return result
 
     except Exception:
         raise

@@ -1,3 +1,4 @@
+from enum import Enum
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -32,6 +33,7 @@ class ProviderPayload(BaseModel):
 class WhatsAppMessage(ProviderPayload):
     id: NonEmptyString
     type: str
+    from_: NonEmptyString = Field(default=None, alias="from")
 
 
 class WhatsAppStatus(ProviderPayload):
@@ -68,10 +70,20 @@ class WhatsAppWebhookRequest(ProviderPayload):
 
 # ================ Telegram Webhook Models =====================
 
+class TelegramMessage(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    from_: TelegramUser | None = Field(default=None, alias="from")
+    chat: TelegramChat
+
+
+class TelegramChat(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    id: int
+
 class TelegramWebhookRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="allow",
-        strict=True,
-    )
+    model_config = ConfigDict(extra="allow", strict=True)
 
     update_id: int = Field(gt=0)
+    message: TelegramMessage | None = None

@@ -55,7 +55,6 @@ class EvidenceRelationship(BaseModel):
 class EvidenceDraft(BaseModel):
     """Application-validated evidence, awaiting ledger commit."""
     investigation_id: UUID
-    kind: Literal["source_observation", "interpretation"]
     payload: str = Field(min_length=1, max_length=1200)
 
     source_refs: list[SourceRef]
@@ -81,7 +80,6 @@ class Evidence(BaseModel):
     task_id: UUID | None = None
     tool_call_id: UUID | None = None
     entity_ids: list[UUID] = Field(default_factory=list)
-    kind: Literal["source_observation", "interpretation"]
     payload: str
     trust: TrustLevel
     observed_at: datetime
