@@ -11,7 +11,7 @@ second logging configuration and no second log pipeline.
 
 | Field | Source | Notes |
 |---|---|---|
-| `schema_version` | constant | `1`. Bump on any shape change. |
+| `schema_version` | constant | `2`. Bump on any shape change. |
 | `timestamp` | record | UTC, ISO-8601, microseconds, `Z` suffix. |
 | `level` | record | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL`. |
 | `logger` | record | Dotted module name. |
@@ -21,13 +21,14 @@ second logging configuration and no second log pipeline.
 | `stack` | record | Only when `stack_info` is set. |
 | `event` | call site via `extra` | Stable dotted event name. |
 | `component` | call site via `extra` | Owning module. |
-| `investigation_id`, `job_id` | record factory | From `ContextVar`s. See below. |
+| `service`, `environment` | logger | Process identity and deployment environment. |
+| `entry_point`, `request_id`, `submission_id`, `investigation_id`, `job_id`, `task_id`, `node_execution_id`, `tool_call_id` | record factory | Execution correlation from `ContextVar`s. See below. |
 | `trace_id`, `span_id`, `trace_sampled` | record factory | Absent when no span is active — never `"0"`. |
 | everything else | call site via `extra` | Sanitised, bounded, redacted by key. |
 
-Call sites keep using the `event` / `component` / `reason_code` /
-`error_category` convention already in `router.py`. Extras are additive: the
-formatter never drops a field a call site passed.
+Call sites use stable dot-separated `event` names and structured `extra` fields.
+The formatter supplies `event=log.record` and the logger name as a fallback when
+a call site does not provide them. Extras are sanitised and bounded.
 
 ### Correlation
 
@@ -37,9 +38,9 @@ record creation time**, on the emitting thread. The JSON formatter runs later on
 the `QueueListener` thread, which has no access to the emitting task's context —
 reading them there would silently yield `null`.
 
-These names, and the trace fields, are **reserved**: `logging.Logger.makeRecord`
-raises `KeyError` if a call site passes one through `extra=`, so use
-`bind_correlation` instead.
+Correlation values are bound at HTTP, ingestion, outbox, worker, pipeline,
+task, node, and tool boundaries. They are **reserved**: use `bind_correlation`
+instead of passing them through `extra=`.
 
 ### Sanitisation and redaction
 
@@ -126,18 +127,19 @@ JSON line in a rotated file.
 
 ## Spans
 
-`vouch.observability.spans.span()` starts a span as the current one and never
-swallows an exception. It does not record exceptions itself — the OTel context
-manager already calls `record_exception` and sets `ERROR` status, and doing both
-would double every exception in the span.
+`vouch.observability.spans.span()` starts a span as the current one, attaches
+active execution identifiers, records exceptions, and marks failed spans with
+`ERROR` status.
 
 | Span | Where |
 |---|---|
-| `vouch.investigation.fanout` | `router.route` |
+| `vouch.investigation.fanout` | `pipeline.run` |
 | `vouch.tool.execute` | `tools.gateway` dispatch |
-| `vouch.llm.generate` | `agents.llm.LLMClient.ainvoke` |
+| `vouch.llm.generate` / `vouch.llm.attempt` | `agents.llm.LLMClient` |
 | `vouch.fact.lookup` | `tools.facts.lookup` |
-| `vouch.job.process` | `worker.Worker.process` |
+| `vouch.job.process` | `worker.Worker.process_job` |
+| `vouch.task.execute` / `vouch.node.execute` | persisted graph execution |
+| `vouch.outbox.publish` | outbox relay |
 
 No HTTP, database or Redis spans are added by hand: `opentelemetry-instrument`
 already emits those in the api container.
@@ -147,6 +149,17 @@ already emits those in the api container.
 `vouch.`-prefixed because there is no semantic convention for an investigation
 engine. Defined in `vouch.observability.spans` as constants. Only identifiers
 and enums — never prompts, completions, arguments or results.
+
+## Metrics
+
+Application metrics use the existing OTLP collector and Prometheus pipeline.
+Labels are bounded: component, operation, outcome, reason, tool, model,
+channel, and queue names only. Request, investigation, job, task, node, entity,
+and trace IDs are never metric labels.
+
+Metric families cover HTTP requests, submissions, outbox events, jobs, queue
+recovery, investigations, graph nodes, tool calls, LLM calls, external
+dependencies, and processing durations.
 
 ## Trace propagation
 
@@ -178,42 +191,12 @@ broker message.
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Collector endpoint. |
 | `PYROSCOPE_SERVER_ADDRESS` | `http://localhost:4040` | Continuous profiling. |
 
-## Known limitations
+## Verification limitations
 
-1. **17 pre-existing `test_api_server.py` failures.** API feature gaps (missing
-   verify endpoint, `create_entry` arity, digest stored as bytes, payload stored
-   as a dict into a `Text` column, hardcoded channel, 500 where 400 is
-   expected). Surfaced by the import repair; fixing them means changing HTTP
-   status codes.
-2. **CI runs zero tests.** With `tests/integration/conftest.py` importable, its
-   session-scoped autouse fixture calls `pytest.exit()` when PostgreSQL and
-   Redis are absent, so `pytest tests/ -q` collects nothing and exits 0. Run
-   `pytest -m "not integration"`.
-3. **The fact layer is non-functional.** `@tool` returns a `StructuredTool`, and
-   `_bind` awaits it, so every lookup ends in `'StructuredTool' object is not
-   callable`, swallowed by `_guard` into `status=MISS`. The new logs make this
-   visible; they do not fix it.
-4. **`pipeline.run` cannot execute.** `route()` is never awaited at
-   `pipeline.py:28`, and `ledger`, `flatten`, `execute_branch`, `investigate`,
-   `get_modality_skills`, `select_required_tools` and `update_state` are
-   undefined. There is no caller (`WorkerPool(handler=None)`). Not instrumented.
-5. **`agents/agents.py` is empty.** No agent phase transitions exist to log.
-6. **No ledger writer.** `ledger.append` is undefined, so evidence-persistence
-   logging has no target.
-7. **The outbox insert cannot succeed.** `OutboxEvent.published_at` is NOT NULL
-   and `channel` is required but `create_entry` omits it;
-   `tests/integration/test_db_constraints.py` pins this as a strict xfail.
-   Trace propagation is unit-verified only, not end-to-end.
-8. **`setup_telemetry()` has no call site.** Pyroscope is never configured.
-9. **Three gateway paths can end `tool_call.requested` with no terminal event**:
-   `model_validate` raising a non-`ValidationError`, `authorize`, and
-   `rate_limiter.allow` all propagate unexpected exceptions today. Adding
-   handlers would change error semantics.
-10. **Gateway `attempt_no` is always 1.** The gateway has no retry loop; the
-    real retries are in `utils.retry` and `tools.facts._shared.call`.
-11. **Backend delivery is unverified.** Nothing here has been observed reaching
-    Tempo, Prometheus or Grafana.
-12. **No linter or type checker is configured** in this repository.
-13. `router.py` and `pipeline.py` call `get_logger(__file__)`, so those logger
-    names are filesystem paths. The formatter never derives a field from the
-    logger name.
+1. Collector delivery to Tempo and Prometheus requires the Docker observability
+   stack; local import checks do not prove backend delivery.
+2. HTTP, database, and Redis spans depend on the
+   `opentelemetry-instrument` process entrypoint in the container image.
+3. MinIO spans can be added when the MinIO client boundary is introduced.
+4. End-to-end verification requires API, relay, worker, PostgreSQL, Redis, and
+   collector services to run together.

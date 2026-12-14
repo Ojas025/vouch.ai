@@ -69,6 +69,7 @@ EVENT_POLICIES: dict[AuditEvent, AuditEventPolicy] = {
     AuditEvent.TOOL_CALL_TIMED_OUT: AuditEventPolicy("WARNING", "timeout", True, True, True),
     # No reason: cancellation is not a ToolFailureReason and tool_error would misreport it.
     AuditEvent.TOOL_CALL_CANCELLED: AuditEventPolicy("WARNING", "cancelled", True, True, False),
+    AuditEvent.INVESTIGATION_HALTED: _NOT_DISPATCHED,
 }
 
 

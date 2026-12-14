@@ -5,10 +5,11 @@ import httpx
 from vouch.config import settings
 from vouch.ingestion import Channel, IncomingMessage, MediaDownloadMetadata
 from vouch.logger import get_logger
+from vouch.metrics import record_counter
 from vouch.preprocessing.models import CanonicalMessage
 from vouch.utils import delete_from_path, retry
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 MEDIA_SAVE_DIR = Path(__file__).parent / "downloads"
 MEDIA_SAVE_DIR.mkdir(parents=True, exist_ok=True)
@@ -35,6 +36,7 @@ async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
                 actual = hasher.hexdigest()
 
                 if metadata.sha256 is not None and actual != metadata.sha256:
+                    record_counter("vouch.external_requests", "External dependency requests", attributes={"dependency": "media", "outcome": "integrity_failure"})
                     logger.error(
                         "artifact integrity verification failed",
                         extra={"event": "media.integrity_failed", "component": "router", "reason_code": "integrity_mismatch"},
@@ -45,6 +47,7 @@ async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
                 return True
 
     except (httpx.HTTPError, OSError) as e:
+        record_counter("vouch.external_requests", "External dependency requests", attributes={"dependency": "media", "outcome": "failure"})
         logger.error(
             "failed to download media artifact",
             extra={

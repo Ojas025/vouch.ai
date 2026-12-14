@@ -1,4 +1,5 @@
 from typing import Any
+from time import perf_counter
 from uuid import UUID
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -8,12 +9,15 @@ from vouch.docling import parse_attachments
 from vouch.downloader import download_media
 from vouch.ingestion import IncomingMessage
 from vouch.logger import get_logger
+from vouch.metrics import record_counter, record_duration
+from vouch.observability.context import bind_correlation
+from vouch.observability.spans import SPAN_INVESTIGATION_FANOUT, span
 from vouch.preprocessing.adapter import adapt
 from vouch.preprocessing.models import CanonicalMessage
 from vouch.preprocessing.preprocess import extract_entities_using_llm, preprocess
 from vouch.utils import retry
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 @retry(max_attempts=3)
 async def investigate(investigation_id: UUID, graph: CompiledStateGraph, msg: CanonicalMessage):
@@ -80,6 +84,25 @@ async def investigate(investigation_id: UUID, graph: CompiledStateGraph, msg: Ca
     )
 
 async def run(graph: CompiledStateGraph, channel: str, submission_id: UUID, investigation_id: UUID, payload: Any):
+    started = perf_counter()
+    with bind_correlation(
+        submission_id=str(submission_id),
+        investigation_id=str(investigation_id),
+        entry_point="pipeline",
+    ):
+        try:
+            with span(SPAN_INVESTIGATION_FANOUT, {"vouch.investigation.id": str(investigation_id)}):
+                result = await _run(graph, channel, submission_id, investigation_id, payload)
+            record_counter("vouch.investigations", "Investigations processed", attributes={"outcome": "completed"})
+            return result
+        except Exception:
+            record_counter("vouch.investigations", "Investigations processed", attributes={"outcome": "failed"})
+            raise
+        finally:
+            record_duration("vouch.investigation.duration", "Investigation processing duration", (perf_counter() - started) * 1000)
+
+
+async def _run(graph: CompiledStateGraph, channel: str, submission_id: UUID, investigation_id: UUID, payload: Any):
     # adapt to IncomingMessage
     msg: IncomingMessage = adapt(channel, str(submission_id), str(investigation_id), payload)
 

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 import datetime
+import time
 
 from langgraph.types import Send
 from sqlalchemy import select, update
@@ -16,6 +17,9 @@ from vouch.db.models import Artifacts, Entities, EntityAcquisitions, NodeExecuti
 from vouch.decision import DecisionRecord, DecisionStatus, Verdict
 from vouch.ledger.models import Evidence, EvidenceDraft
 from vouch.logger import get_logger
+from vouch.metrics import record_counter, record_duration
+from vouch.observability.context import bind_correlation
+from vouch.observability.spans import ATTR_INVESTIGATION_ID, ATTR_NODE_EXECUTION_ID, ATTR_TASK_ID, SPAN_NODE_EXECUTE, SPAN_TASK_EXECUTE, span
 
 from langgraph.graph import StateGraph, START, END
 from langchain.agents import create_agent
@@ -30,7 +34,7 @@ Anything that the model MUST do -> a tool
 Anything that MUST happen -> node code
 """
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 @dataclass
 class AgentRuntimeContext:
@@ -50,7 +54,7 @@ def build_agent(ctx: WorkerContext, role: AgentRole):
         profile = PROFILES[role]
 
     except ValueError:
-        logger.exception(f"Invalid model profile: {role}")
+        logger.exception("Invalid model profile", extra={"event": "agent.profile_invalid", "component": "agents", "role": str(role), "outcome": "failure"})
         raise
 
     system_prompt_path = Path(__file__).parent / "prompts" / f"{role.value}.prompt.md"
@@ -229,15 +233,15 @@ def validate_and_accept_drafts(drafts: list[EvidenceDraft]) -> list[Evidence]:
     for draft in drafts:
         # Validate the draft
         if not draft.source_refs:
-            logger.warning(f"Draft {draft} has no source references. Skipping.")
+            logger.warning("Draft has no source references", extra={"event": "evidence.draft_missing_sources", "component": "agents", "outcome": "skipped"})
             continue
 
         if not draft.payload.strip():
-            logger.warning(f"Draft {draft} has an empty payload. Skipping.")
+            logger.warning("Draft has empty payload", extra={"event": "evidence.draft_empty", "component": "agents", "outcome": "skipped"})
             continue
 
         if draft.node_execution_id is None:
-            logger.warning(f"Draft {draft} has no node execution provenance. Skipping.")
+            logger.warning("Draft has no node execution provenance", extra={"event": "evidence.draft_missing_provenance", "component": "agents", "outcome": "skipped"})
             continue
 
         # Additional validation logic can be added here (e.g., schema checks, trust level checks)
@@ -275,7 +279,7 @@ def validate_tasks(tasks: list[Task]) -> bool:
     # Check for valid assigned_to roles
     for task in tasks:
         if task.assigned_to not in AgentRole:
-            logger.warning(f"Invalid assigned_to role: {task.assigned_to}")
+            logger.warning("Task has invalid assigned role", extra={"event": "task.assigned_role_invalid", "component": "agents", "role": str(task.assigned_to), "outcome": "rejected"})
             return False
 
     # Additional validation logic can be added here (e.g., budget checks, recursion limits)
@@ -327,15 +331,32 @@ async def build_graph(ctx: WorkerContext):
                     )
                 ).scalar_one()
 
+        started = time.perf_counter()
         try:
-            result = await operation(node_execution_id)
+            with bind_correlation(
+                investigation_id=str(investigation_id),
+                task_id=str(task_id) if task_id else None,
+                node_execution_id=str(node_execution_id),
+                entry_point="graph",
+            ):
+                with span(
+                    SPAN_TASK_EXECUTE if task_id else SPAN_NODE_EXECUTE,
+                    {
+                        ATTR_INVESTIGATION_ID: str(investigation_id),
+                        ATTR_NODE_EXECUTION_ID: str(node_execution_id),
+                        **({ATTR_TASK_ID: str(task_id)} if task_id else {}),
+                    },
+                ):
+                    result = await operation(node_execution_id)
+                status = "completed"
+                record_counter("vouch.node.executions", "Graph node executions", attributes={"node": node_name, "outcome": "completed"})
+                return result
         except BaseException:
             status = "failed"
+            record_counter("vouch.node.executions", "Graph node executions", attributes={"node": node_name, "outcome": "failed"})
             raise
-        else:
-            status = "completed"
-            return result
         finally:
+            record_duration("vouch.node.duration", "Graph node execution duration", (time.perf_counter() - started) * 1000, attributes={"node": node_name})
             async with ctx.session_factory() as session:
                 async with session.begin():
                     await session.execute(
@@ -401,7 +422,7 @@ async def build_graph(ctx: WorkerContext):
             await ctx.ledger.append_evidence_batch(accepted)
 
         except Exception as e:
-            logger.exception(f"Error writing to ledger: {state['investigation_id']}\nError: {str(e)}")
+            logger.exception("Ledger write failed", extra={"event": "ledger.write_failed", "component": "agents", "investigation_id": str(state["investigation_id"]), "error_category": type(e).__name__, "outcome": "failure"})
             raise
 
         return {
@@ -526,8 +547,11 @@ async def build_graph(ctx: WorkerContext):
                 logger.warning(
                     "Orchestrator produced no actionable tasks",
                     extra={
+                        "event": "task.plan_empty",
+                        "component": "agents",
                         "investigation_id": state["investigation_id"],
                         "reason": disposition,
+                        "outcome": "empty",
                     },
                 )
             else:
@@ -562,7 +586,7 @@ async def build_graph(ctx: WorkerContext):
         plan = state["task_plan"]
 
         if not plan or not plan.tasks:
-            logger.warning(f"No tasks to delegate for investigation {state['investigation_id']}")
+            logger.warning("No tasks to delegate", extra={"event": "task.delegation_empty", "component": "agents", "investigation_id": str(state["investigation_id"]), "outcome": "skipped"})
             return []
 
         return [
@@ -631,5 +655,5 @@ async def build_graph(ctx: WorkerContext):
         return builder.compile(checkpointer=checkpointer)
 
     except Exception as e:
-        logger.exception(f"Error building graph: {str(e)}")
+        logger.exception("Agent graph construction failed", extra={"event": "graph.build_failed", "component": "agents", "error_category": type(e).__name__, "outcome": "failure"})
         raise

@@ -11,6 +11,7 @@ from redis.asyncio import Redis, ConnectionPool
 
 from vouch.logger import get_logger
 from vouch.observability.propagation import inject_trace_context
+from vouch.metrics import record_counter
 
 """
 Lease:
@@ -28,7 +29,7 @@ Lease:
 """
 
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 def _jsonable(payload: Any) -> Any:
     if is_dataclass(payload) and not isinstance(payload, type):
@@ -111,6 +112,7 @@ class EventStream:
                 yield messages
 
             if deleted_ids:
+                record_counter("vouch.queue.pending_deleted", "Pending queue entries deleted", attributes={"queue": self.stream_name})
                 logger.warning(
                     "deleted stream entries removed from pending list",
                     extra={

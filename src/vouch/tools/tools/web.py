@@ -23,7 +23,7 @@ from vouch.logger import get_logger
 from vouch.security import Provenance, TrustLevel
 from vouch.utils import uuid7
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 # ================================= WEB INSPECT ================================================
 
@@ -380,7 +380,7 @@ async def extract_page_content(args: ExtractPageContentArgs) -> ExtractPageConte
         )
 
         if rc != 0:
-            logger.warning(f"Obscura content extraction failed (rc={rc}): {stderr[:500]}")
+            logger.warning("Obscura content extraction failed", extra={"event": "web.content_extraction_failed", "component": "tools.web", "return_code": rc, "error_category": "obscura", "outcome": "failure"})
             return ExtractPageContentOutput(url=args.url, error=f"obscura_failed_{rc}")
 
         # Post-execution validation on final landing URL
@@ -412,7 +412,7 @@ async def extract_page_content(args: ExtractPageContentArgs) -> ExtractPageConte
     except TimeoutError:
         return ExtractPageContentOutput(url=args.url, error="timeout")
     except Exception as e:
-        logger.exception("extract_page_content error")
+        logger.exception("Page content extraction failed", extra={"event": "web.content_extraction_error", "component": "tools.web", "error_category": type(e).__name__, "outcome": "failure"})
         return ExtractPageContentOutput(url=args.url, error=type(e).__name__)
 
 # =================================== SCREENSHOT PAGE ==============================================
@@ -474,7 +474,7 @@ async def screenshot_page(args: ScreenshotPageArgs) -> ScreenshotPageOutput:
             )
 
             if rc != 0 or not temp_png.exists():
-                logger.warning(f"Obscura screenshot failed (rc={rc}): {stderr[:500]}")
+                logger.warning("Obscura screenshot failed", extra={"event": "web.screenshot_failed", "component": "tools.web", "return_code": rc, "error_category": "obscura", "outcome": "failure"})
                 return ScreenshotPageOutput(url=args.url, error=f"obscura_failed_{rc}")
 
             # Re-check policy on final redirect destination
@@ -521,7 +521,7 @@ async def screenshot_page(args: ScreenshotPageArgs) -> ScreenshotPageOutput:
         except TimeoutError:
             return ScreenshotPageOutput(url=args.url, error="timeout")
         except Exception as e:
-            logger.exception("screenshot_page error")
+            logger.exception("Page screenshot failed", extra={"event": "web.screenshot_error", "component": "tools.web", "error_category": type(e).__name__, "outcome": "failure"})
             return ScreenshotPageOutput(url=args.url, error=type(e).__name__)
 
 # =================================== WEB SEARCH ==============================================
@@ -594,31 +594,31 @@ async def web_search(args: WebSearchArgs) -> WebSearchOutput:
         )
 
     except UsageLimitExceededError as e:
-        logger.warning(f"tavily usage limit reached: {type(e).__name__}")
+        logger.warning("Tavily usage limit reached", extra={"event": "search.rate_limited", "component": "tools.web", "error_category": type(e).__name__, "outcome": "rate_limited"})
         return failure(WebSearchError.USAGE_LIMIT_EXCEEDED)
 
     except (InvalidAPIKeyError, MissingAPIKeyError) as e:
-        logger.error(f"tavily authentication failed: {type(e).__name__}")
+        logger.error("Tavily authentication failed", extra={"event": "search.authentication_failed", "component": "tools.web", "error_category": type(e).__name__, "outcome": "failure"})
         return failure(WebSearchError.AUTHENTICATION_FAILED)
 
     except ForbiddenError:
-        logger.error("tavily rejected request")
+        logger.error("Tavily rejected request", extra={"event": "search.request_rejected", "component": "tools.web", "outcome": "failure"})
         return failure(WebSearchError.ACCESS_DENIED)
 
     except BadRequestError:
-        logger.exception("tavily rejected the search parameters")
+        logger.exception("Tavily rejected search parameters", extra={"event": "search.parameters_rejected", "component": "tools.web", "outcome": "failure"})
         return failure(WebSearchError.BAD_REQUEST)
 
     except httpx.RequestError as e:
-        logger.warning("tavily network error: type=%s", type(e).__name__)
+        logger.warning("Tavily network error", extra={"event": "search.network_error", "component": "tools.web", "error_category": type(e).__name__, "outcome": "failure"})
         return failure(WebSearchError.NETWORK_ERROR)
 
     except httpx.HTTPStatusError as e:
-        logger.error("tavily HTTP failure: status=%s", e.response.status_code)
+        logger.error("Tavily HTTP failure", extra={"event": "search.http_error", "component": "tools.web", "status_code": e.response.status_code, "outcome": "failure"})
         return failure(WebSearchError.HTTP_ERROR)
 
     except Exception as e:
-        logger.exception("unexpected tavily failure: type=%s", type(e).__name__)
+        logger.exception("Unexpected Tavily failure", extra={"event": "search.unexpected_error", "component": "tools.web", "error_category": type(e).__name__, "outcome": "failure"})
         return failure(WebSearchError.INTERNAL_ERROR)
 
     raw_results = response["results"]

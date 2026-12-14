@@ -8,8 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from vouch.db.models import OutboxEvent, Submission
 from vouch.logger import get_logger
 from vouch.observability.propagation import capture_trace_context
+from vouch.observability.context import bind_correlation
+from vouch.metrics import record_counter
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 
 def encode_submission_payload(payload: Mapping) -> str:
@@ -93,41 +95,44 @@ class WebhookIngestionService:
 
         # Transaction committed successfully
 
-        if is_duplicate:
-            logger.info(
-                "duplciate submission",
-                extra={
-                    "event": "submission.duplicate",
-                    "component": "api.ingestion",
-                    "submission_id": str(submission_id),
-                    "payload_bytes": len(str(payload)),
-                    "outcome": "ok",
-                },
-            )
-
-            if not payload_matches:
-                logger.warning(
-                    "provider event ID reused with different payload",
+        with bind_correlation(submission_id=str(submission_id), entry_point="ingestion"):
+            if is_duplicate:
+                logger.info(
+                    "duplicate submission",
                     extra={
-                        "event": "submission.payload_mismatch",
+                        "event": "submission.duplicate",
                         "component": "api.ingestion",
                         "submission_id": str(submission_id),
-                        "channel": channel,
-                        "provider_account_id": provider_account_id,
+                        "payload_bytes": len(str(payload)),
+                        "outcome": "ok",
                     },
                 )
-        else:
-            logger.info(
-                "submission persisted",
-                extra={
-                    "event": "submission.persisted",
-                    "component": "api.ingestion",
-                    "job_id": str(event_id),
-                    "submission_id": str(submission_id),
-                    "payload_bytes": len(str(payload)),
-                    "outcome": "ok",
-                },
-            )
+
+                if not payload_matches:
+                    logger.warning(
+                        "provider event ID reused with different payload",
+                        extra={
+                            "event": "submission.payload_mismatch",
+                            "component": "api.ingestion",
+                            "submission_id": str(submission_id),
+                            "channel": channel,
+                            "provider_account_id": provider_account_id,
+                        },
+                    )
+                record_counter("vouch.submissions", "Submissions persisted or deduplicated", attributes={"outcome": "duplicate"})
+            else:
+                logger.info(
+                    "submission persisted",
+                    extra={
+                        "event": "submission.persisted",
+                        "component": "api.ingestion",
+                        "job_id": str(event_id),
+                        "submission_id": str(submission_id),
+                        "payload_bytes": len(str(payload)),
+                        "outcome": "ok",
+                    },
+                )
+                record_counter("vouch.submissions", "Submissions persisted or deduplicated", attributes={"outcome": "persisted"})
 
         return IngestionResult(
             submission_id=str(submission_id),

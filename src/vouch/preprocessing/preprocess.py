@@ -23,7 +23,7 @@ from vouch.logger import get_logger
 from vouch.preprocessing.entities import extract_entities
 from vouch.preprocessing.models import CanonicalMessage, ExtractedEntity, Modality, TextForms
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 class ExtractorOutput(BaseModel):
     entities: set[ExtractedEntity] = Field(
@@ -61,10 +61,10 @@ async def extract_entities_using_llm(text: str, canonical_msg: CanonicalMessage)
         return response
 
     except PydanticSerializationError:
-        logger.exception(f"Error while serializing {canonical_msg.entities}")
+        logger.exception("Entity serialization failed", extra={"event": "preprocess.entity_serialization_failed", "component": "preprocessing", "outcome": "failure"})
         raise
     except Exception as e:
-        logger.exception(f"LLM-based entity extraction failed: {str(e)}")
+        logger.exception("LLM entity extraction failed", extra={"event": "preprocess.entity_extraction_failed", "component": "preprocessing", "error_category": type(e).__name__, "outcome": "failure"})
         raise
 
 

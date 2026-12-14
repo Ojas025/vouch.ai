@@ -1,7 +1,7 @@
 from calendar import timegm
 from enum import Enum
 from pathlib import Path
-from time import time
+from time import perf_counter, time
 from typing import Any
 import os
 import asyncio
@@ -13,6 +13,7 @@ from langchain_litellm import ChatLiteLLM
 from pydantic import BaseModel, ConfigDict, Field
 from vouch.agents.utils import load_prompt
 from vouch.logger import get_logger
+from vouch.metrics import record_counter, record_duration
 from vouch.observability.spans import ATTR_LLM_MODEL, SPAN_LLM_GENERATE, span
 from vouch.utils import RetryPolicy, _backoff, _is_retryable
 
@@ -154,26 +155,32 @@ class LLMClient:
 
         with span(SPAN_LLM_GENERATE, {ATTR_LLM_MODEL: self.profile.model}):
             for attempt in range(attempts):
-                with span(f"attempt.{attempt + 1}") as child:
+                started = perf_counter()
+                with span("vouch.llm.attempt", {ATTR_LLM_MODEL: self.profile.model, "vouch.llm.attempt": attempt + 1}) as child:
                     try:
                         result = await self.runnable.ainvoke(input_data, **kwargs)
-                        child.set_attribute("attempt", attempt + 1)
+                        record_counter("vouch.llm.requests", "LLM requests", attributes={"model": self.profile.model, "outcome": "success"})
                         return result
                     except Exception as e:
                         child.set_attribute("error", type(e).__name__)
                         child.record_exception(e)
 
                         if not _is_retryable(e):
+                            record_counter("vouch.llm.requests", "LLM requests", attributes={"model": self.profile.model, "outcome": "failure"})
                             self._fail(e, attempt + 1, True)
                             raise
 
                         if attempt == attempts - 1:
+                            record_counter("vouch.llm.requests", "LLM requests", attributes={"model": self.profile.model, "outcome": "failure"})
                             self._fail(e, attempt + 1, True)
                             raise
 
                         wait = _extract_retry_after(e)
                         if wait is None:
                             wait = _backoff(attempt, policy)
+
+                    finally:
+                        record_duration("vouch.llm.duration", "LLM request duration", (perf_counter() - started) * 1000, attributes={"model": self.profile.model})
 
                 await asyncio.sleep(wait)
 
@@ -185,28 +192,35 @@ class LLMClient:
         with span(SPAN_LLM_GENERATE, {ATTR_LLM_MODEL: self.profile.model}):
             for attempt in range(attempts):
                 started = False
-                with span(f"attempt.{attempt + 1}") as child:
+                attempt_started = perf_counter()
+                with span("vouch.llm.attempt", {ATTR_LLM_MODEL: self.profile.model, "vouch.llm.attempt": attempt + 1}) as child:
                     try:
                         child.set_attribute("attempt", attempt + 1)
                         async for chunk in self.runnable.astream(input_data, **kwargs):
                             started = True
                             yield chunk
+                        record_counter("vouch.llm.requests", "LLM requests", attributes={"model": self.profile.model, "outcome": "success"})
                         return
                     except Exception as e:
                         child.set_attribute("error", type(e).__name__)
                         child.record_exception(e)
 
                         if not _is_retryable(e):
+                            record_counter("vouch.llm.requests", "LLM requests", attributes={"model": self.profile.model, "outcome": "failure"})
                             self._fail(e, attempt + 1, True)
                             raise
 
                         if started or attempt == attempts - 1:
+                            record_counter("vouch.llm.requests", "LLM requests", attributes={"model": self.profile.model, "outcome": "failure"})
                             self._fail(e, attempt + 1, True)
                             raise
 
                         wait = _extract_retry_after(e)
                         if wait is None:
                             wait = _backoff(attempt, policy)
+
+                    finally:
+                        record_duration("vouch.llm.duration", "LLM request duration", (perf_counter() - attempt_started) * 1000, attributes={"model": self.profile.model})
 
                 await asyncio.sleep(wait)
 

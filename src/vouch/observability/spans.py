@@ -9,6 +9,9 @@ from contextlib import contextmanager
 from typing import Any
 
 from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
+
+from vouch.observability.context import current_correlation
 
 INSTRUMENTATION_NAME = "vouch"
 
@@ -18,6 +21,11 @@ SPAN_TOOL_EXECUTE = "vouch.tool.execute"
 SPAN_LLM_GENERATE = "vouch.llm.generate"
 SPAN_FACT_LOOKUP = "vouch.fact.lookup"
 SPAN_JOB_PROCESS = "vouch.job.process"
+SPAN_HTTP_REQUEST = "vouch.http.request"
+SPAN_OUTBOX_PUBLISH = "vouch.outbox.publish"
+SPAN_TASK_EXECUTE = "vouch.task.execute"
+SPAN_NODE_EXECUTE = "vouch.node.execute"
+SPAN_TOOL_AUTHORIZE = "vouch.tool.authorize"
 
 # Attribute keys. Identifiers and enums only, never payloads.
 ATTR_TOOL_NAME = "vouch.tool.name"
@@ -33,6 +41,11 @@ ATTR_INVESTIGATION_ID = "vouch.investigation.id"
 ATTR_JOB_ID = "vouch.job.id"
 ATTR_JOB_IDEMPOTENCY_KEY = "vouch.job.idempotency_key"
 ATTR_LLM_MODEL = "vouch.llm.model"
+ATTR_REQUEST_ID = "vouch.request.id"
+ATTR_SUBMISSION_ID = "vouch.submission.id"
+ATTR_TASK_ID = "vouch.task.id"
+ATTR_NODE_EXECUTION_ID = "vouch.node_execution.id"
+ATTR_ENTRY_POINT = "vouch.entry_point"
 
 
 @contextmanager
@@ -43,10 +56,20 @@ def span(
 ) -> Iterator[trace.Span]:
     """Start a span as the current one; ``context`` adopts a remote parent.
 
-    Never records exceptions itself — the context manager already does on exit.
+    Record exceptions and mark the span failed so manual spans behave like
+    instrumented library spans.
     """
     tracer = trace.get_tracer(INSTRUMENTATION_NAME)
+    span_attributes = {
+        f"vouch.{key}": value for key, value in current_correlation().items()
+    }
+    span_attributes.update(attributes or {})
     with tracer.start_as_current_span(
-        name, attributes=attributes or {}, context=context
+        name, attributes=span_attributes, context=context
     ) as active:
-        yield active
+        try:
+            yield active
+        except Exception as exc:
+            active.record_exception(exc)
+            active.set_status(Status(StatusCode.ERROR, type(exc).__name__))
+            raise

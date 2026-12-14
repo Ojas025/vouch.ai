@@ -17,7 +17,7 @@ from vouch.tools.budget import BudgetManager
 from vouch.tools.rate_limit import RateLimiter
 from vouch.tools.registry import ToolRegistry
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 @dataclass(frozen=True)
 class WorkerContext:

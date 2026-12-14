@@ -115,7 +115,7 @@ class EvidenceLedger:
                 )
 
                 if result is None:
-                    logger.warning(f"Evidence ID {evidence_id} not found in ledger.")
+                    logger.warning("Evidence not found in ledger", extra={"event": "ledger.evidence_not_found", "component": "ledger", "evidence_id": str(evidence_id), "outcome": "not_found"})
 
         return Evidence.model_validate(result) if result else None
 

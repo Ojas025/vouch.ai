@@ -9,7 +9,7 @@ from vouch.db.models import Investigations
 from vouch.lease import Lease
 from vouch.logger import get_logger
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 class ExecutionOutcome(StrEnum):
     COMPLETED = "completed"
@@ -59,13 +59,13 @@ async def complete_investigation(result: Any, lease: Lease, session_factory) -> 
 
     except InvalidLease:
         logger.warning(
-            "Investigation lease lost: %s",
-            lease.investigation_id
+            "Investigation lease lost",
+            extra={"event": "investigation.lease_lost", "component": "investigation", "investigation_id": str(lease.investigation_id), "outcome": "failure"},
         )
         raise
 
     except SQLAlchemyError:
-        logger.exception("Failed to persist invesigation result")
+        logger.exception("Investigation result persistence failed", extra={"event": "investigation.result_persist_failed", "component": "investigation", "outcome": "failure"})
         raise
 
 async def handle_failure(error: str, lease: Lease, retry_delay: float, session_factory) -> ExecutionOutcome:
@@ -122,5 +122,5 @@ async def handle_failure(error: str, lease: Lease, retry_delay: float, session_f
         raise
 
     except SQLAlchemyError:
-        logger.exception("Failed to persist investigation failure")
+        logger.exception("Investigation failure persistence failed", extra={"event": "investigation.failure_persist_failed", "component": "investigation", "outcome": "failure"})
         raise

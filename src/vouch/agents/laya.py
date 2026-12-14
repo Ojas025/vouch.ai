@@ -8,7 +8,7 @@ from vouch.logger import get_logger
 from vouch.observability.spans import span
 from vouch.utils import RetryPolicy, _backoff, _is_retryable
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 _CACHE_MISS = object()
 

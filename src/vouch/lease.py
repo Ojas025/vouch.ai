@@ -7,7 +7,7 @@ from sqlalchemy import and_, or_, select, update, func
 from vouch.db.models import Investigations
 from vouch.logger import get_logger
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 LEASE_TTL = timedelta(seconds=60)
 RENEW_INTERVAL = LEASE_TTL / 3
 

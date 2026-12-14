@@ -4,7 +4,7 @@ import frontmatter
 from langchain_core.prompts import ChatPromptTemplate
 from vouch.logger import get_logger
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 def load_prompt(path: Path, **kwargs):
     try:
@@ -22,5 +22,5 @@ def load_prompt(path: Path, **kwargs):
 
         return prompt.format(**kwargs)
     except Exception as e:
-        logger.exception(f"Failed to load prompt: {path}\nError: {str(e)}")
+        logger.exception("Prompt loading failed", extra={"event": "prompt.load_failed", "component": "agents", "path": str(path), "error_category": type(e).__name__, "outcome": "failure"})
         raise

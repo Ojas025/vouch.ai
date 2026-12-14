@@ -6,6 +6,7 @@ import json
 import hashlib
 from dotenv import load_dotenv
 import asyncio
+import time
 
 from pydantic import ValidationError
 from vouch.api.ingestion import IngestionResult, WebhookIngestionService
@@ -13,9 +14,13 @@ from vouch.api.models import TelegramWebhookRequest, WebInvestigationRequest, Wh
 from vouch.bootstrap.obscura import ensure_obscura
 from vouch.config import settings
 from vouch.db.session import SessionLocal
-from vouch.logger import configure_logging, get_logger, shutdown_logging
+from vouch.logger import get_logger, shutdown_logging
+from vouch.observability.bootstrap import initialize_observability
+from vouch.observability.context import bind_correlation
+from vouch.metrics import record_counter, record_duration
 from vouch.security import verify_telegram_token, verify_whatsapp_signature
 from vouch.queue.stream import EventStream
+from vouch.utils import uuid7
 
 load_dotenv()
 
@@ -45,18 +50,38 @@ async def _obscura_binary() -> Path:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("FastAPI starting - Redis pool ready.")
+    initialize_observability()
+    logger.info("API process started", extra={"event": "process.started", "component": "api"})
 
     await _obscura_binary()
-    configure_logging()
-
     yield
 
-    logger.info("FastAPI shutting down - Closing Redis connections")
+    logger.info("API process stopping", extra={"event": "process.stopping", "component": "api"})
     await stream.close()
     shutdown_logging()
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.middleware("http")
+async def observability_middleware(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID") or str(uuid7())
+    started = time.perf_counter()
+    with bind_correlation(request_id=request_id, entry_point="http"):
+        try:
+            response = await call_next(request)
+        except Exception:
+            duration_ms = (time.perf_counter() - started) * 1000
+            record_counter("vouch.http.requests", "HTTP requests processed", attributes={"method": request.method, "outcome": "error"})
+            record_duration("vouch.http.request.duration", "HTTP request duration", duration_ms, attributes={"method": request.method})
+            raise
+
+        duration_ms = (time.perf_counter() - started) * 1000
+        outcome = "success" if response.status_code < 400 else "error"
+        record_counter("vouch.http.requests", "HTTP requests processed", attributes={"method": request.method, "outcome": outcome})
+        record_duration("vouch.http.request.duration", "HTTP request duration", duration_ms, attributes={"method": request.method})
+        response.headers["X-Request-ID"] = request_id
+        return response
 
 @app.get("/ping")
 def pong(request: Request):
@@ -97,7 +122,7 @@ async def whatsapp_webhook(request: Request):
         return {"ok": True}
 
     if len(messages) != 1:
-        logger.warning("Multiple messages in a single webhook payload are not supported")
+        logger.warning("Webhook payload contains multiple messages", extra={"event": "webhook.multiple_messages", "component": "api", "outcome": "rejected"})
         raise HTTPException(status_code=400)
 
     provider_event_id = messages[0].id
@@ -113,7 +138,7 @@ async def whatsapp_webhook(request: Request):
         )
 
     except Exception:
-        logger.exception("Failed to ingest webhook submission")
+        logger.exception("Webhook submission ingestion failed", extra={"event": "submission.ingestion_failed", "component": "api", "outcome": "failure"})
         raise HTTPException(
             status_code=500,
             detail="Internal Server Error",
@@ -160,7 +185,7 @@ async def telegram_webhook(request: Request):
         )
 
     except Exception:
-        logger.exception("Failed to ingest webhook submission")
+        logger.exception("Webhook submission ingestion failed", extra={"event": "submission.ingestion_failed", "component": "api", "outcome": "failure"})
         raise HTTPException(
             status_code=500,
             detail="Internal Server Error",
@@ -175,7 +200,7 @@ async def telegram_webhook(request: Request):
 
 @app.post("/v1/investigate", status_code=202)
 async def investigate(request: WebInvestigationRequest):
-    logger.info("Received investigation request", extra={"channel": "web"})
+    logger.info("Investigation request received", extra={"event": "investigation.requested", "component": "api", "channel": "web"})
 
     payload = request.model_dump()
 
@@ -193,7 +218,7 @@ async def investigate(request: WebInvestigationRequest):
         )
 
     except Exception as e:
-        logger.error("Failed to ingest investigation request", extra={"error": str(e)})
+        logger.error("Investigation request ingestion failed", extra={"event": "investigation.ingestion_failed", "component": "api", "error_category": type(e).__name__, "outcome": "failure"}, exc_info=True)
         raise HTTPException(status_code=500, detail="Internal Server Error")
 
     return {

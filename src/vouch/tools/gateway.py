@@ -13,6 +13,7 @@ from vouch.agents.registry import PROFILES
 from vouch.db.models import ToolCalls
 from vouch.logger import get_logger
 from vouch.observability.audit import AuditEvent, auditor
+from vouch.observability.context import bind_correlation
 from vouch.observability.spans import (
     ATTR_ATTEMPT_NO,
     ATTR_TOOL_CALL_ID,
@@ -51,18 +52,6 @@ class ToolGateway:
         investigation_uuid = UUID(str(investigation_id))
         tool_call_uuid = UUID(str(tool_call_id))
         task_uuid = UUID(str(task_id)) if task_id else None
-        logger.info(
-            "Registering tool call",
-            extra={
-                "event": "tool_call.register",
-                "tool_call_id": tool_call_id,
-                "tool_name": tool_name,
-                "tool_version": tool_version,
-                "agent_role": agent_role,
-                "task_id": task_id,
-            }
-        )
-
         async with self.session_factory() as session:
             async with session.begin():
                 try:
@@ -101,7 +90,6 @@ class ToolGateway:
 
                     row = result.mappings().one_or_none()
                     if row is not None:
-                        logger.info(f"Tool call registered successfully: {tool_call_id}. Attempt number: {row['attempts']}")
                         return ToolAdmissionResponse(is_permitted=True, attempts=row['attempts'], status=row['status'])
 
                     # Conflict existed, not eligible for another attempt
@@ -138,16 +126,6 @@ class ToolGateway:
 
     async def _update_tool_call_result(self, tool_call_id: str, elapsed_ms: float, result: Any = None, is_retryable: bool = False, failure_reason: ToolFailureReason | None = None):
         tool_call_uuid = UUID(str(tool_call_id))
-        logger.info(
-            "Updating tool call result",
-            extra={
-                "event": "tool_call.update_result",
-                "tool_call_id": tool_call_id,
-                "failure_reason": failure_reason,
-                "elapsed_ms": elapsed_ms,
-            }
-        )
-
         status = "completed" if failure_reason is None else ("retryable_failed" if is_retryable else "failed")
 
         async with self.session_factory() as session:
@@ -170,16 +148,6 @@ class ToolGateway:
                     if tool_call is None:
                         raise RuntimeError("ToolCall record not found for update")
 
-                    logger.info(
-                        "Tool call result updated successfully",
-                        extra={
-                            "event": "tool_call.update_result_success",
-                            "tool_call_id": tool_call_id,
-                            "status": status,
-                            "elapsed_ms": elapsed_ms,
-                        }
-                    )
-
                 except Exception as e:
                     logger.error(
                         "Failed to update tool call result",
@@ -199,18 +167,27 @@ class ToolGateway:
             return ToolCallResponse(is_error=True, failure_reason=reason, tool_call_id=tool_call_id, elapsed_ms=elapsed_ms)
 
         # Swallows everything: it runs inside the except-handlers below.
+        attempt_no = 1
+
         def _emit(event: AuditEvent, **fields):
-            try:
-                auditor.emit(
-                    event,
-                    tool_call_id=tool_call_id,
-                    tool_name=req.tool_name,
-                    actor_type="AGENT",
-                    actor_id=req.agent_role,
-                    **fields,
-                )
-            except Exception:
-                pass
+            with bind_correlation(
+                investigation_id=investigation_id,
+                task_id=req.task_id,
+                tool_call_id=tool_call_id,
+            ):
+                try:
+                    auditor.emit(
+                        event,
+                        tool_call_id=tool_call_id,
+                        tool_name=req.tool_name,
+                        actor_type="AGENT",
+                        actor_id=req.agent_role,
+                        investigation_id=investigation_id,
+                        attempt_no=fields.pop("attempt_no", attempt_no),
+                        **fields,
+                    )
+                except Exception:
+                    pass
 
         _emit(AuditEvent.TOOL_CALL_REQUESTED, attempt_no=1)
 
@@ -225,6 +202,7 @@ class ToolGateway:
             req.task_id,
             arguments=req.arguments,
         )
+        attempt_no = resp.attempts if resp is not None else 1
         if resp is not None and resp.is_permitted is False:
             if resp.status == "completed":
                 return ToolCallResponse(result=resp.result, tool_call_id=tool_call_id, elapsed_ms=0.0)
@@ -245,11 +223,18 @@ class ToolGateway:
         except ValidationError as e:
             _emit(AuditEvent.TOOL_CALL_FAILED, dispatched=False, reason_code=ToolFailureReason.INVALID_ARGUMENTS, error_category=type(e).__name__)
             return _failed_response(ToolFailureReason.INVALID_ARGUMENTS)
+        except Exception as e:
+            _emit(AuditEvent.TOOL_CALL_FAILED, dispatched=False, reason_code=ToolFailureReason.TOOL_ERROR, error_category=type(e).__name__)
+            raise
 
         agent_profile: AgentProfile = PROFILES[AgentRole(req.agent_role)]
 
         # Check tool use permissions
-        decision = policy.authorize(agent_profile.allowed_tools, agent_profile.network_policy, req.tool_name)
+        try:
+            decision = policy.authorize(agent_profile.allowed_tools, agent_profile.network_policy, req.tool_name)
+        except Exception as e:
+            _emit(AuditEvent.TOOL_CALL_FAILED, dispatched=False, reason_code=ToolFailureReason.TOOL_ERROR, error_category=type(e).__name__)
+            raise
 
         _emit(
             AuditEvent.TOOL_CALL_AUTHORIZATION_DECIDED,
@@ -270,7 +255,13 @@ class ToolGateway:
             return _failed_response(ToolFailureReason.UNAUTHORIZED_TOOL_ACCESS)
 
         # Check rate limits
-        if not self.rate_limiter.allow():
+        try:
+            rate_allowed = self.rate_limiter.allow()
+        except Exception as e:
+            _emit(AuditEvent.TOOL_CALL_FAILED, dispatched=False, reason_code=ToolFailureReason.TOOL_ERROR, error_category=type(e).__name__)
+            raise
+
+        if not rate_allowed:
             _emit(AuditEvent.TOOL_CALL_FAILED, dispatched=False, reason_code=ToolFailureReason.RATE_LIMIT_REACHED, error_category="rate_limiter")
 
             raise RetryableToolError("Rate limit reached")
@@ -288,7 +279,13 @@ class ToolGateway:
         if not admitted:
             self._halted[investigation_id] = True
 
-            _emit(AuditEvent.INVESTIGATION_HALTED, investigation_id=investigation_id)
+            _emit(AuditEvent.INVESTIGATION_HALTED)
+            _emit(
+                AuditEvent.TOOL_CALL_FAILED,
+                dispatched=False,
+                reason_code=ToolFailureReason.INVESTIGATION_HALTED,
+                error_category="investigation_halted",
+            )
             return _failed_response(ToolFailureReason.INVESTIGATION_HALTED)
 
         # First point at which dispatched=True is truthful.
@@ -308,19 +305,24 @@ class ToolGateway:
 
         try:
             # Execute tool handler
-            with span(
-                SPAN_TOOL_EXECUTE,
-                {
-                    ATTR_TOOL_NAME: req.tool_name,
-                    ATTR_TOOL_VERSION: tool.version,
-                    ATTR_TOOL_CALL_ID: tool_call_id,
-                    ATTR_ATTEMPT_NO: resp.attempts if resp else 1,
-                },
+            with bind_correlation(
+                investigation_id=investigation_id,
+                task_id=req.task_id,
+                tool_call_id=tool_call_id,
             ):
-                # Re-baselined so elapsed_ms measures the tool, not the span.
-                started = time.monotonic()
+                with span(
+                    SPAN_TOOL_EXECUTE,
+                    {
+                        ATTR_TOOL_NAME: req.tool_name,
+                        ATTR_TOOL_VERSION: tool.version,
+                        ATTR_TOOL_CALL_ID: tool_call_id,
+                        ATTR_ATTEMPT_NO: attempt_no,
+                    },
+                ):
+                    # Re-baselined so elapsed_ms measures the tool, not the span.
+                    started = time.monotonic()
 
-                response = await asyncio.wait_for(self.registry.invoke(req.tool_name, validated_args), tool.timeout_sec)
+                    response = await asyncio.wait_for(self.registry.invoke(req.tool_name, validated_args), tool.timeout_sec)
 
         except asyncio.CancelledError:
             _emit(AuditEvent.TOOL_CALL_CANCELLED, dispatched=True, error_category="cancelled", duration_ms=(time.monotonic() - started) * 1000)
@@ -330,10 +332,7 @@ class ToolGateway:
             elapsed = (time.monotonic() - started) * 1000
 
             _emit(AuditEvent.TOOL_CALL_TIMED_OUT, dispatched=True, reason_code=ToolFailureReason.TOOL_TIMEOUT, error_category=type(e).__name__, duration_ms=elapsed)
-            logger.warning("tool call timed out", extra={"event": "tool_call.timeout", "component": "tools.gateway", "tool_call_id": tool_call_id, "tool_name": req.tool_name, "duration_ms": elapsed, "reason_code": ToolFailureReason.TOOL_TIMEOUT.value})
-
             if tool.side_effects in (ToolSideEffects.WRITE, ToolSideEffects.DESTRUCTIVE):
-                logger.error("tool call timed out for a write/destructive tool, not retrying", extra={"event": "tool_call.timeout", "component": "tools.gateway", "tool_call_id": tool_call_id, "tool_name": req.tool_name, "duration_ms": elapsed, "reason_code": ToolFailureReason.TOOL_TIMEOUT.value})
                 return _failed_response(ToolFailureReason.TOOL_TIMEOUT, elapsed_ms=elapsed)
 
             raise RetryableToolError("Tool call timed out") from e
@@ -342,8 +341,6 @@ class ToolGateway:
             elapsed = (time.monotonic() - started) * 1000
 
             _emit(AuditEvent.TOOL_CALL_FAILED, dispatched=True, reason_code=ToolFailureReason.TOOL_ERROR, error_category=type(e).__name__, duration_ms=elapsed)
-            logger.warning("tool call failed with retryable error", extra={"event": "tool_call.retryable_error", "component": "tools.gateway", "tool_call_id": tool_call_id, "tool_name": req.tool_name, "duration_ms": elapsed, "error_category": type(e).__name__}, exc_info=True)
-
             await self._update_tool_call_result(tool_call_id, elapsed_ms=elapsed, failure_reason=ToolFailureReason.TOOL_ERROR, is_retryable=True)
             raise
 
@@ -351,8 +348,6 @@ class ToolGateway:
             elapsed = (time.monotonic() - started) * 1000
 
             _emit(AuditEvent.TOOL_CALL_FAILED, dispatched=True, reason_code=ToolFailureReason.TOOL_ERROR, error_category=type(e).__name__, duration_ms=elapsed)
-            logger.error("tool handler raised", extra={"event": "tool_call.error", "component": "tools.gateway", "tool_call_id": tool_call_id, "tool_name": req.tool_name, "duration_ms": elapsed, "error_category": type(e).__name__}, exc_info=True)
-
             await self._update_tool_call_result(tool_call_id, elapsed_ms=elapsed, failure_reason=ToolFailureReason.TOOL_ERROR, is_retryable=False)
             return _failed_response(ToolFailureReason.TOOL_ERROR, elapsed_ms=elapsed)
 

@@ -21,10 +21,12 @@ from vouch.context import WorkerContext, init_worker_context
 from vouch.db.models import Investigations, Submission
 from vouch.investigation import ExecutionOutcome, InvalidLease, complete_investigation, handle_failure
 from vouch.lease import LeaseKeeper
-from vouch.logger import configure_logging, get_logger
+from vouch.logger import get_logger
+from vouch.observability.bootstrap import initialize_observability
 from vouch.observability.context import bind_correlation
 from vouch.observability.propagation import extract_trace_context
 from vouch.observability.spans import SPAN_JOB_PROCESS, span
+from vouch.metrics import record_counter, record_duration
 from vouch.tools.tools.entity import aclose as close_entity_client
 from vouch.utils import uuid7
 
@@ -134,7 +136,11 @@ class Worker:
                     self.last_recovery = now
 
             except RedisError as r:
-                logger.error(f"Redis error: {str(r)}")
+                logger.error(
+                    "Redis worker operation failed",
+                    extra={"event": "worker.redis_error", "component": "worker", "error_category": type(r).__name__},
+                    exc_info=True,
+                )
                 await asyncio.sleep(2)
 
     async def handle_messages(self, messages):
@@ -148,17 +154,19 @@ class Worker:
 
                     case ExecutionOutcome.COMPLETED:
                         # acknowledge completion
-                        logger.info(f"Successfully completed job investigation - {message_id}")
+                        logger.info("Job completed", extra={"event": "job.completed", "component": "worker", "job_id": message_id, "outcome": "completed"})
 
                     case ExecutionOutcome.RETRY:
                         # nack -> scheduled for retry -> xautoclaim picks it up
-                        logger.warning(f"Failed job investigation, scheduled for retry - {message_id}")
+                        logger.warning("Job scheduled for retry", extra={"event": "job.retry_scheduled", "component": "worker", "job_id": message_id, "outcome": "retry"})
                         await self.ctx.stream.nack(settings.job_queue_group_name, message_id)
+                        record_counter("vouch.jobs.retries", "Jobs scheduled for retry", attributes={"outcome": "retry"})
                         continue
 
                     case ExecutionOutcome.DEAD:
                         # dead-letter -> acknowledge
-                        logger.warning(f"Exhausted investigation retries, job should drop dead - {message_id}")
+                        logger.warning("Job exhausted retries", extra={"event": "job.dead", "component": "worker", "job_id": message_id, "outcome": "dead"})
+                        record_counter("vouch.jobs.retries", "Jobs scheduled for retry", attributes={"outcome": "dead"})
 
                 await self.ctx.stream.ack(settings.job_queue_group_name, message_id)
 
@@ -228,12 +236,14 @@ class Worker:
             },
         )
 
+        started = time.perf_counter()
         try:
-            with span(
-                SPAN_JOB_PROCESS,
-                context=parent
+            with bind_correlation(
+                submission_id=str(event.get("submission_id")),
+                job_id=message_id,
+                entry_point="worker",
             ):
-                with bind_correlation():
+                with span(SPAN_JOB_PROCESS, context=parent):
                     investigation, is_duplicate = await get_or_create_investigation(self.ctx.session_factory, event["submission_id"])
 
                     # Validate into pydantic model
@@ -323,6 +333,8 @@ class Worker:
                         else:
                             outcome = await complete_investigation(result, keeper.lease, self.ctx.session_factory)
 
+                        record_counter("vouch.jobs", "Jobs processed", attributes={"outcome": outcome.value})
+                        record_duration("vouch.job.duration", "Job processing duration", (time.perf_counter() - started) * 1000)
                         return outcome
 
                     finally:
@@ -387,7 +399,7 @@ class WorkerPool:
 
 async def main() -> None:
     """Entrypoint for the consumer pool. The group must exist before XREADGROUP."""
-    configure_logging()
+    initialize_observability()
 
     ctx = await init_worker_context()
 

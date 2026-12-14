@@ -50,7 +50,9 @@ QUEUE_HANDLER_NAME = "vouch_queue"
 LISTENER_ATTR = "_vouch_listener"
 
 #: Bumped on any change to the emitted field set.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+SERVICE_NAME = os.environ.get("OTEL_SERVICE_NAME", "vouch.ai")
+ENVIRONMENT = os.environ.get("VOUCH_ENVIRONMENT", "development")
 
 #: Security-relevant records, routed and levelled independently of noise.
 AUDIT_LOGGER_NAME = "vouch.audit"
@@ -99,6 +101,10 @@ class _JsonFormatter(logging.Formatter):
             ).replace("+00:00", "Z"),
             "level": record.levelname,
             "logger": record.name,
+            "service": SERVICE_NAME,
+            "environment": ENVIRONMENT,
+            "component": getattr(record, "component", record.name),
+            "event": getattr(record, "event", "log.record"),
             "module": record.module,
             "lineno": record.lineno,
             "message": sanitize(record.getMessage()),

@@ -12,7 +12,7 @@ from vouch.ingestion import AttachmentMetadata
 from vouch.logger import get_logger
 from vouch.security import Provenance, TrustLevel
 
-logger = get_logger(__file__)
+logger = get_logger(__name__)
 
 class InspectArtifactArgs(BaseModel):
     artifact_metadata: AttachmentMetadata

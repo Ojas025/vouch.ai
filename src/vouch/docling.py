@@ -15,6 +15,6 @@ def parse_attachments(attachments: list[AttachmentMetadata]):
             combined_text += f"\n{result.document.export_to_markdown()}"
 
         else:
-            logger.warning(f"Attachment {attachment.file_name} has no file path.")
+            logger.warning("Attachment has no file path", extra={"event": "attachment.path_missing", "component": "docling", "file_name": attachment.file_name})
 
     return combined_text

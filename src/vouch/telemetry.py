@@ -4,6 +4,7 @@ from opentelemetry import propagate, trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from opentelemetry.sdk.resources import Resource
 
 from vouch.config import settings
 
@@ -17,7 +18,14 @@ def _span_exporter():
     return OTLPSpanExporter()
 
 
-def setup_telemetry():
+_configured = False
+
+
+def setup_telemetry() -> None:
+    global _configured
+    if _configured:
+        return
+
     pyroscope.configure(
         app_name=settings.otel_service_name,
         server_address=settings.pyroscope_server_address,
@@ -29,7 +37,10 @@ def setup_telemetry():
     if isinstance(provider, TracerProvider):
         provider.add_span_processor(PyroscopeSpanProcessor())
     else:
-        new_provider = TracerProvider()
+        new_provider = TracerProvider(
+            resource=Resource.create({"service.name": settings.otel_service_name})
+        )
         new_provider.add_span_processor(BatchSpanProcessor(_span_exporter()))
         new_provider.add_span_processor(PyroscopeSpanProcessor())
         trace.set_tracer_provider(new_provider)
+    _configured = True
