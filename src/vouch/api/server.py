@@ -7,12 +7,15 @@ import hashlib
 from dotenv import load_dotenv
 import asyncio
 import time
+from uuid import UUID
 
 from pydantic import ValidationError
+from sqlalchemy import select
 from vouch.api.ingestion import IngestionResult, WebhookIngestionService
 from vouch.api.models import TelegramWebhookRequest, WebInvestigationRequest, WhatsAppWebhookRequest
 from vouch.bootstrap.obscura import ensure_obscura
 from vouch.config import settings
+from vouch.db.models import Investigations, Submission
 from vouch.db.session import SessionLocal
 from vouch.logger import get_logger, shutdown_logging
 from vouch.observability.bootstrap import initialize_observability
@@ -230,4 +233,34 @@ async def investigate(request: WebInvestigationRequest):
         "ok": True,
         "submission_id": ingestion_result.submission_id,
         "is_duplicate": ingestion_result.is_duplicate,
+    }
+
+
+@app.get("/v1/investigations/{submission_id}")
+async def investigation_status(submission_id: UUID):
+    async with SessionLocal() as session:
+        submission = await session.get(Submission, submission_id)
+        if submission is None:
+            raise HTTPException(status_code=404, detail="Investigation not found")
+
+        investigation = await session.scalar(
+            select(Investigations).where(
+                Investigations.submission_id == submission_id,
+                Investigations.reason == "initial",
+            )
+        )
+
+    if investigation is None:
+        return {
+            "submission_id": submission_id,
+            "investigation_id": None,
+            "status": submission.status,
+            "result": None,
+        }
+
+    return {
+        "submission_id": submission_id,
+        "investigation_id": investigation.investigation_id,
+        "status": investigation.status,
+        "result": investigation.result if investigation.status == "completed" else None,
     }

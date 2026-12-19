@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     virustotal_api_key: str = ""
     urlscan_api_key: str = ""   # urlscan free tier works unauthenticated
 
+    # LLM provider
+    llm_model: str = Field(default="minicpm", alias="VOUCH_LLM_MODEL")
+    llm_base_url: str = Field(default="http://127.0.0.1:8080/v1", alias="VOUCH_LLM_BASE_URL")
+    llm_api_key_env: str = Field(default="not-required", alias="VOUCH_LLM_API_KEY_ENV")
+
     # Job queue
     job_queue_stream_key: str = "vouch:jobs"
     job_queue_group_name: str = "vouch-workers"

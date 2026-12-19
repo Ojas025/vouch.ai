@@ -11,18 +11,25 @@ NonEmptyString = Annotated[
 # ================ Web Investigation Request Models =============
 
 class WebInvestigationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     event_id: NonEmptyString
     message: str = Field(min_length=1, max_length=10000)
-
-    attachments: list["WebAttachment"] = Field(default_factory=list)
+    attachments: list["WebAttachment"] = Field(default_factory=list, max_length=5)
 
 
 class WebAttachment(BaseModel):
-    file_name: NonEmptyString
-    mime_type: NonEmptyString
-    file_size_bytes: int = Field(default=0, ge=0)
-    sha256: str | None = None
-    file_path: str | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    file_name: str = Field(min_length=1, max_length=255, pattern=r"^[^/\\\x00]+$")
+    mime_type: Literal[
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "image/jpeg",
+        "image/png",
+    ]
+    file_size_bytes: int = Field(gt=0, le=25 * 1024 * 1024)
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
 
 # ================ WhatsApp Webhook Models =====================
 

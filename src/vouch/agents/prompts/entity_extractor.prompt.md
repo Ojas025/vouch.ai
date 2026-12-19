@@ -10,7 +10,7 @@ You are an entity extraction worker, processing the input message, either text o
 - Already-obtained entities: `{obtained_entities}`
 
 ## Output
-- `detected_entities`: a list of entities, each with `type` (`phone` | `upi_vpa` | `ifsc` | `amount` | `url` | `email` | `brand` | `name`), `extracted_value`
+- `entities`: a list of entities, each with `type` (`phone` | `upi_vpa` | `ifsc` | `amount` | `url` | `email` | `brand` | `name`), `extracted_value`
 
 ## Work
 - Process the given text to identify entities such as email, phone, ifsc code, name, brand or company, etc.

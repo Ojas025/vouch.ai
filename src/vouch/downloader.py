@@ -1,4 +1,6 @@
+import base64
 import hashlib
+import hmac
 from pathlib import Path
 import httpx
 
@@ -6,13 +8,14 @@ from vouch.config import settings
 from vouch.ingestion import Channel, IncomingMessage, MediaDownloadMetadata
 from vouch.logger import get_logger
 from vouch.metrics import record_counter
-from vouch.preprocessing.models import CanonicalMessage
+from vouch.preprocessing.models import CanonicalMessage, Modality
 from vouch.utils import delete_from_path, retry
 
 logger = get_logger(__name__)
 
 MEDIA_SAVE_DIR = Path(__file__).parent / "downloads"
 MEDIA_SAVE_DIR.mkdir(parents=True, exist_ok=True)
+MAX_MEDIA_SIZE_BYTES = 25 * 1024 * 1024
 
 @retry(max_attempts=3)
 async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
@@ -25,17 +28,43 @@ async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
             async with client.stream("GET", metadata.url, headers=headers, timeout=60) as response:
                 response.raise_for_status()
 
+                content_length = int(response.headers.get("Content-Length", 0))
+                if content_length > MAX_MEDIA_SIZE_BYTES:
+                    logger.warning(
+                        "media artifact exceeds size limit",
+                        extra={"event": "media.too_large", "component": "router"},
+                    )
+                    return False
+
                 hasher = hashlib.sha256()
+                downloaded_bytes = 0
+                too_large = False
 
                 with open(file_path, "wb") as file:
                     async for chunk in response.aiter_bytes(1024*1024):
                         if chunk:
+                            downloaded_bytes += len(chunk)
+                            if downloaded_bytes > MAX_MEDIA_SIZE_BYTES:
+                                too_large = True
+                                break
                             hasher.update(chunk)
                             file.write(chunk)
 
-                actual = hasher.hexdigest()
+                if too_large:
+                    delete_from_path(file_path)
+                    logger.warning(
+                        "media artifact exceeds size limit",
+                        extra={"event": "media.too_large", "component": "router"},
+                    )
+                    return False
 
-                if metadata.sha256 is not None and actual != metadata.sha256:
+                actual = hasher.hexdigest()
+                actual_base64 = base64.b64encode(hasher.digest()).decode("ascii")
+
+                if metadata.sha256 is not None and not (
+                    hmac.compare_digest(actual, metadata.sha256.lower())
+                    or hmac.compare_digest(actual_base64, metadata.sha256)
+                ):
                     record_counter("vouch.external_requests", "External dependency requests", attributes={"dependency": "media", "outcome": "integrity_failure"})
                     logger.error(
                         "artifact integrity verification failed",
@@ -46,7 +75,7 @@ async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
 
                 return True
 
-    except (httpx.HTTPError, OSError) as e:
+    except (httpx.HTTPError, OSError, ValueError) as e:
         record_counter("vouch.external_requests", "External dependency requests", attributes={"dependency": "media", "outcome": "failure"})
         logger.error(
             "failed to download media artifact",
@@ -141,6 +170,15 @@ async def download_media(msg: IncomingMessage, canonical_msg: CanonicalMessage):
 
     try:
         for media in msg.media:
+            modality = canonical_msg.modalities.get(media.file_id, Modality.UNKNOWN)
+            if modality not in {Modality.DOCUMENT, Modality.IMAGE}:
+                media.status = "failed"
+                logger.info(
+                    "unsupported media modality skipped",
+                    extra={"event": "media.unsupported", "component": "downloader", "modality": modality.value},
+                )
+                continue
+
             metadata = await request_media_download(msg.channel, media.file_id)
             if metadata is None:
                 logger.info(
@@ -149,7 +187,16 @@ async def download_media(msg: IncomingMessage, canonical_msg: CanonicalMessage):
                 )
                 continue
 
-            file_name = media.file_name or media.file_id
+            if metadata.file_size > MAX_MEDIA_SIZE_BYTES:
+                media.status = "failed"
+                logger.warning(
+                    "media artifact exceeds size limit",
+                    extra={"event": "media.too_large", "component": "downloader"},
+                )
+                continue
+
+            original_name = Path(media.file_name or media.file_id).name
+            file_name = f"{hashlib.sha256(media.file_id.encode()).hexdigest()[:16]}-{original_name}"
             file_downloaded = await fetch_media(metadata, MEDIA_SAVE_DIR / file_name)
 
             if not file_downloaded:

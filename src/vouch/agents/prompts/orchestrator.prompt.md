@@ -23,5 +23,6 @@ You decide what to investigate and what runs next. You never run tools yourself.
 
 ## Rules
 - Never inspect raw artifact bytes; work only from ledger records.
+- Assign document and image scope to `artifact_agent`, and URL or web research scope to `web_agent`.
 - If any limit is exhausted or scope stays uncovered, return `inconclusive` — never a verdict.
 - No verdict without full coverage or an exhaustion path.

@@ -1,6 +1,7 @@
 from uuid import UUID
 import httpx
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from vouch.config import settings
 from vouch.db.models import Submission
@@ -66,6 +67,10 @@ async def send_response_message(session_factory: async_sessionmaker[AsyncSession
             if not submission:
                 raise ValueError(f"Submission {submission_id} not found")
 
+            # redelivered after a successful send; skip the provider call
+            if submission.status == "responded":
+                return
+
             provider_account_id = submission.provider_account_id
 
     match channel:
@@ -73,3 +78,15 @@ async def send_response_message(session_factory: async_sessionmaker[AsyncSession
             await send_telegram_response(provider_account_id, msg)
         case Channel.WHATSAPP:
             await send_whatsapp_response(provider_account_id, msg)
+        case Channel.WEB:
+            # web results are polled by the client; nothing to deliver
+            pass
+
+    # persist only after a successful send so failed sends stay retryable
+    async with session_factory() as session:
+        async with session.begin():
+            await session.execute(
+                update(Submission)
+                .where(Submission.id == submission_id)
+                .values(status="responded")
+            )

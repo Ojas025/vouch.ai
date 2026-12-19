@@ -11,8 +11,18 @@ def parse_attachments(attachments: list[AttachmentMetadata]):
 
     for attachment in attachments:
         if attachment.file_path is not None:
-            result = converter.convert(attachment.file_path)
-            combined_text += f"\n{result.document.export_to_markdown()}"
+            try:
+                result = converter.convert(attachment.file_path)
+                combined_text += f"\n{result.document.export_to_markdown()}"
+            except Exception as error:
+                logger.warning(
+                    "Attachment parsing failed",
+                    extra={
+                        "event": "attachment.parse_failed",
+                        "component": "docling",
+                        "error_category": type(error).__name__,
+                    },
+                )
 
         else:
             logger.warning("Attachment has no file path", extra={"event": "attachment.path_missing", "component": "docling", "file_name": attachment.file_name})

@@ -42,7 +42,7 @@ h1 { max-width: 660px; margin-bottom: 24px; color: var(--color-forest-green); fo
 .hero-description { max-width: 590px; margin-bottom: 34px; color: color-mix(in srgb, var(--color-ink) 78%, transparent); font-size: 17px; line-height: 1.65; text-wrap: pretty; }
 .text-link { display: inline-flex; align-items: center; gap: 9px; color: var(--color-forest-green); font-size: 15px; font-weight: 600; text-underline-offset: 5px; transition: color 160ms ease, gap 160ms ease; }
 .text-link:hover { color: var(--color-ink); gap: 13px; }
-.text-link:focus-visible, .brand:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid var(--color-lime); outline-offset: 4px; }
+.text-link:focus-visible, .brand:focus-visible, button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--color-lime); outline-offset: 4px; }
 .hero-lamp { width: 100%; height: auto; mix-blend-mode: multiply; }
 
 .architecture-section { display: grid; align-content: center; padding-block: 100px 126px; border-top: 1px solid var(--rule); }
@@ -98,6 +98,23 @@ button:active { transform: scale(.96); }
 .waitlist-form button:disabled { cursor: wait; opacity: .65; }
 .site-footer { display: flex; justify-content: space-between; padding-block: 22px 30px; border-top: 1px solid var(--rule); color: var(--color-stone); scroll-snap-align: end; }
 
+.investigation-page { min-height: 100svh; }
+.investigation-header { display: flex; align-items: center; justify-content: space-between; min-height: 108px; border-bottom: 1px solid var(--rule); }
+.investigation-shell { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(320px, .95fr); gap: 72px; padding-block: 72px; }
+.investigation-compose h1 { max-width: 720px; font-size: clamp(40px, 5vw, 68px); }
+.investigation-compose form { display: grid; gap: 14px; margin-top: 44px; }
+.investigation-compose label { color: var(--color-forest-green); font-size: 13px; }
+.investigation-compose textarea { min-height: 180px; resize: vertical; border: 1px solid var(--rule); background: color-mix(in srgb, var(--color-warm-ivory) 82%, transparent); color: var(--color-ink); padding: 16px; font: inherit; line-height: 1.6; }
+.investigation-compose textarea::placeholder { color: var(--color-stone); }
+.investigation-compose button { justify-self: start; margin-top: 10px; }
+.attachment-input { display: grid; gap: 10px; padding: 14px 0 18px; border-bottom: 1px solid var(--rule); }
+.attachment-input input { width: 100%; padding: 0; font-size: 13px; }
+.progress-panel { align-self: start; min-height: 340px; display: flex; flex-direction: column; justify-content: space-between; padding: 32px; border: 1px solid var(--rule); background: var(--color-sage); }
+.progress-panel h2 { font-size: clamp(28px, 3vw, 40px); }
+.progress-panel > p { max-width: 420px; color: color-mix(in srgb, var(--color-ink) 68%, transparent); font-size: 14px; line-height: 1.6; }
+.progress-track { height: 4px; background: color-mix(in srgb, var(--color-forest-green) 12%, transparent); }
+.progress-track span { display: block; width: 0; height: 100%; background: var(--color-lime); }
+
 @media (max-width: 900px) {
   .workflow-section { grid-template-columns: 1fr; gap: 40px; padding: 78px 40px 96px; }
   .workflow-stage { width: min(72vw, 260px); height: auto; aspect-ratio: 260 / 529; }
@@ -128,6 +145,11 @@ button:active { transform: scale(.96); }
   input { width: 100%; border-bottom: 1px solid var(--color-forest-green); margin-bottom: 12px; }
   button { width: 100%; min-height: 44px; }
   .site-footer { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .investigation-header { min-height: 84px; }
+  .investigation-shell { grid-template-columns: 1fr; gap: 40px; padding-block: 48px; }
+  .investigation-compose h1 { font-size: clamp(40px, 13vw, 58px); }
+  .investigation-compose button { width: 100%; }
+  .progress-panel { min-height: 280px; padding: 24px; }
 }
 
 @media (max-width: 560px) {

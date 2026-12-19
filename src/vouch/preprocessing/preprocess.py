@@ -17,23 +17,25 @@ from pydantic_core import PydanticSerializationError
 from vouch.agents.llm import Capability, LLMClient, LLMProfile
 from vouch.agents.registry import PROMPTS_DIR
 from vouch.agents.utils import load_prompt
+from vouch.config import settings
 from vouch.ingestion import IncomingMessage
 from vouch.logger import get_logger
-from vouch.preprocessing.entities import extract_entities
+from vouch.preprocessing.entities import extract_entities, normalize_entity
 from vouch.preprocessing.models import CanonicalMessage, ExtractedEntity, Modality, TextForms
 
 logger = get_logger(__name__)
 
 class ExtractorOutput(BaseModel):
-    entities: set[ExtractedEntity] = Field(
-        default_factory=set,
-        description="Set of unique entities extracted from the input text"
+    entities: list[ExtractedEntity] = Field(
+        default_factory=list,
+        max_length=50,
+        description="Unique entities extracted from the input text"
     )
 
 entity_extractor = LLMClient(LLMProfile(
-    model="minicpm",
-    api_key="not-required",
-    base_url="http://127.0.0.1:8080/v1",
+    model=settings.llm_model,
+    api_key=settings.llm_api_key_env,
+    base_url=settings.llm_base_url or None,
     capabilities=[Capability.JSON_SCHEMA, Capability.VISION],
 ), output_model=ExtractorOutput)
 
@@ -54,10 +56,24 @@ async def extract_entities_using_llm(text: str, canonical_msg: CanonicalMessage)
             SystemMessage(content=prompt)
         ])
 
-        if isinstance(response, BaseModel):
-            return response.model_dump()
+        output = response if isinstance(response, ExtractorOutput) else ExtractorOutput.model_validate(response)
+        known = {
+            (entity.type, entity.normalized_value or normalize_entity(entity.type, entity.extracted_value))
+            for entity in canonical_msg.entities
+        }
 
-        return response
+        for entity in output.entities:
+            if entity.extracted_value not in text:
+                continue
+
+            entity.normalized_value = normalize_entity(entity.type, entity.extracted_value)
+            entity.extractor_name = "llm"
+            key = (entity.type, entity.normalized_value)
+            if key not in known:
+                canonical_msg.entities.append(entity)
+                known.add(key)
+
+        return output.model_dump()
 
     except PydanticSerializationError:
         logger.exception("Entity serialization failed", extra={"event": "preprocess.entity_serialization_failed", "component": "preprocessing", "outcome": "failure"})
@@ -75,6 +91,18 @@ def get_media_kind(file_name: str, mime_type: str) -> Modality:
 
     if is_apk:
         return Modality.APK
+
+    if mime_type.startswith("image/"):
+        return Modality.IMAGE
+
+    if (
+        mime_type in {
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        }
+        or file_name.lower().endswith((".pdf", ".docx"))
+    ):
+        return Modality.DOCUMENT
 
     return Modality.UNKNOWN
 

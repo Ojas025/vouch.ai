@@ -2,6 +2,7 @@ from pathlib import Path
 
 from vouch.agents.llm import Capability, LLMProfile
 from vouch.agents.models import AgentProfile, AgentRole, EvidenceCandidateBatch, HypothesesOutput, OrchestratorOutput, SynthesisOutput, VerifierOutput
+from vouch.config import settings
 from vouch.tools.models import ToolDefinition, ToolSideEffects
 from vouch.tools.tools.entity import EntityIntelArgs, EntityIntelOutput, entity_intel
 from vouch.tools.tools.web import ExtractPageContentArgs, ExtractPageContentOutput, ScreenshotPageArgs, ScreenshotPageOutput, WebInspectArgs, WebInspectOutput, WebSearchArgs, extract_page_content, screenshot_page, web_inspect, web_search
@@ -13,6 +14,12 @@ SKILLS_DIR = Path(__file__).parent / "skills"
 SKILLS_DIR.mkdir(parents=True, exist_ok=True)
 
 PROMPT_VERSION = "v1"
+
+LLM_CONNECTION = {
+    "model": settings.llm_model,
+    "api_key": settings.llm_api_key_env,
+    "base_url": settings.llm_base_url or None,
+}
 
 TOOL_DEFINITIONS: list[ToolDefinition] = [
     ToolDefinition(
@@ -112,9 +119,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.ORCHESTRATOR: AgentProfile(
         role=AgentRole.ORCHESTRATOR,
         llm_profile=LLMProfile(
-            model="minicpm",
-            api_key="not-required",
-            base_url="http://127.0.0.1:8080/v1",
+            **LLM_CONNECTION,
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA, Capability.REASONING],
             output_model=OrchestratorOutput,
         ),
@@ -125,9 +130,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.APK_AGENT: AgentProfile(
         role=AgentRole.APK_AGENT,
         llm_profile=LLMProfile(
-            model="minicpm",
-            api_key="not-required",
-            base_url="http://127.0.0.1:8080/v1",
+            **LLM_CONNECTION,
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=EvidenceCandidateBatch,
         ),
@@ -138,9 +141,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.WEB_AGENT: AgentProfile(
         role=AgentRole.WEB_AGENT,
         llm_profile=LLMProfile(
-            model="minicpm",
-            api_key="not-required",
-            base_url="http://127.0.0.1:8080/v1",
+            **LLM_CONNECTION,
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=EvidenceCandidateBatch,
         ),
@@ -151,9 +152,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.ARTIFACT_AGENT: AgentProfile(
         role=AgentRole.ARTIFACT_AGENT,
         llm_profile=LLMProfile(
-            model="minicpm",
-            api_key="not-required",
-            base_url="http://127.0.0.1:8080/v1",
+            **LLM_CONNECTION,
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=EvidenceCandidateBatch,
         ),
@@ -164,9 +163,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.HYPOTHESIS_AGENT: AgentProfile(
         role=AgentRole.HYPOTHESIS_AGENT,
         llm_profile=LLMProfile(
-            model="minicpm",
-            api_key="not-required",
-            base_url="http://127.0.0.1:8080/v1",
+            **LLM_CONNECTION,
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA, Capability.VISION],
             output_model=HypothesesOutput,
         ),
@@ -177,9 +174,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.VERIFIER: AgentProfile(
         role=AgentRole.VERIFIER,
         llm_profile=LLMProfile(
-            model="minicpm",
-            api_key="not-required",
-            base_url="http://127.0.0.1:8080/v1",
+            **LLM_CONNECTION,
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=VerifierOutput,
         ),
@@ -190,9 +185,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.SYNTHESIS: AgentProfile(
         role=AgentRole.SYNTHESIS,
         llm_profile=LLMProfile(
-            model="minicpm",
-            api_key="not-required",
-            base_url="http://127.0.0.1:8080/v1",
+            **LLM_CONNECTION,
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=SynthesisOutput,
         ),

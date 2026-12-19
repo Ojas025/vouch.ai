@@ -70,7 +70,7 @@ function PhoneWorkflowDemo() {
   )
 }
 
-function App() {
+function LandingPage() {
   const pageRef = useRef<HTMLDivElement>(null)
   const [email, setEmail] = useState('')
   const [waitlistState, setWaitlistState] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle')
@@ -255,6 +255,49 @@ function App() {
       </footer>
     </div>
   )
+}
+
+function InvestigationPage() {
+  return (
+    <div className="investigation-page">
+      <header className="investigation-header content-width">
+        <a className="brand" href="/" aria-label="Vouch.ai home">
+          <img src="/logo.svg" alt="" width="52" height="52" />
+          <span>vouch.ai</span>
+        </a>
+        <span className="header-note">investigation workspace</span>
+      </header>
+
+      <main className="investigation-shell content-width">
+        <section className="investigation-compose" aria-labelledby="investigation-title">
+          <p className="section-kicker">new investigation</p>
+          <h1 id="investigation-title">What should Vouch investigate?</h1>
+          <form onSubmit={(event) => event.preventDefault()}>
+            <label htmlFor="investigation-message">Message</label>
+            <textarea id="investigation-message" name="message" required placeholder="Describe the claim, message, or question to investigate." />
+            <label className="attachment-input" htmlFor="investigation-attachment">
+              <span>Attachment</span>
+              <input id="investigation-attachment" name="attachment" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg" />
+            </label>
+            <button type="submit">Start investigation <span aria-hidden="true">↗</span></button>
+          </form>
+        </section>
+
+        <section className="progress-panel" aria-labelledby="progress-title" aria-live="polite">
+          <div>
+            <p className="section-kicker">progress</p>
+            <h2 id="progress-title">No investigation running.</h2>
+          </div>
+          <p>Submit a message or attachment to see investigation updates here.</p>
+          <div className="progress-track" aria-hidden="true"><span /></div>
+        </section>
+      </main>
+    </div>
+  )
+}
+
+function App() {
+  return ['/investigate', '/investigate/'].includes(window.location.pathname) ? <InvestigationPage /> : <LandingPage />
 }
 
 export default App

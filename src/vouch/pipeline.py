@@ -16,7 +16,7 @@ from vouch.metrics import record_counter, record_duration
 from vouch.observability.context import bind_correlation
 from vouch.observability.spans import SPAN_INVESTIGATION_FANOUT, span
 from vouch.preprocessing.adapter import adapt
-from vouch.preprocessing.models import CanonicalMessage
+from vouch.preprocessing.models import CanonicalMessage, Modality
 from vouch.preprocessing.preprocess import extract_entities_using_llm, preprocess
 from vouch.utils import retry
 
@@ -36,6 +36,21 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
 
     if not snapshot.values:
         logger.info("Initializing new investigation", extra={"event": "investigation.init", "investigation_id": str(investigation_id)})
+        request_context = msg.text_forms.confusable_skeleton
+        modalities = sorted({
+            modality.value
+            for modality in msg.modalities.values()
+            if modality in {Modality.DOCUMENT, Modality.IMAGE}
+        })
+        if modalities:
+            request_context += f"\n\nAttachment modalities: {', '.join(modalities)}"
+        if msg.entities:
+            entity_context = ", ".join(
+                f"{entity.type.value}={entity.normalized_value or entity.extracted_value}"
+                for entity in msg.entities
+            )
+            request_context += f"\nExtracted entities: {entity_context}"
+
         state = {
             "investigation_id": investigation_id,
             "submission_id": submission_id,
@@ -50,7 +65,7 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
             "synthesis": None,
             "exhausted": None,
             "inconclusive": False,
-            "original_request": msg.text_forms.confusable_skeleton,
+            "original_request": request_context,
             "iterations": 0,
             "stage": "orchestration"
         }
@@ -135,13 +150,15 @@ async def _run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID,
     # - download media
     await download_media(msg, canonical_msg)
 
-    text = parse_attachments([
+    attachment_text = parse_attachments([
         media for media in msg.media
-        if media.file_path is not None
+        if media.file_path is not None and media.kind in {Modality.DOCUMENT, Modality.IMAGE}
     ])
 
     # - llm-based extraction
-    await extract_entities_using_llm(text, canonical_msg)
+    extraction_text = "\n".join(filter(None, [canonical_msg.text_forms.format_stripped_text, attachment_text]))
+    if extraction_text:
+        await extract_entities_using_llm(extraction_text, canonical_msg)
 
     try:
         # agentic reasoning
