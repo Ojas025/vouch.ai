@@ -2,24 +2,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID, uuid4
 import datetime
-import time
 
 from langgraph.types import Send
-from sqlalchemy import select, update
+import asyncio
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from vouch.agents.llm import LLMClient
 from vouch.agents.middlewares.tool_call import ToolCallMiddleware
-from vouch.agents.models import AgentRole, EntityCandidate, EvidenceCandidateBatch, HypothesesOutput, InvestigationState, OrchestratorOutput, Status, Synthesis, SynthesisOutput, Task, TaskExecutionInput, TaskPlan, VerifierOutput, WorkerResult
+from vouch.agents.models import AgentRole, EntityCandidate, EvidenceCandidateBatch, HypothesesOutput, InvestigationState, OrchestratorOutput, Status, Synthesis, SynthesisOutput, Task, TaskExecutionInput, TaskLimits, TaskPlan, VerifierOutput, WorkerResult
 from vouch.agents.registry import PROFILES, TOOLSETS
-from vouch.agents.utils import load_prompt
+from vouch.agents.utils import agent_node, load_prompt
 from vouch.context import WorkerContext
-from vouch.db.models import Artifacts, Entities, EntityAcquisitions, NodeExecutions, Submission, TaskRecords, ToolCalls
+from vouch.db.models import Artifacts, Entities, EntityAcquisitions, Submission, TaskRecords, ToolCalls
 from vouch.decision import DecisionRecord, DecisionStatus, Verdict
 from vouch.ledger.models import Evidence, EvidenceDraft
 from vouch.logger import get_logger
-from vouch.metrics import record_counter, record_duration
-from vouch.observability.context import bind_correlation
-from vouch.observability.spans import ATTR_INVESTIGATION_ID, ATTR_NODE_EXECUTION_ID, ATTR_TASK_ID, SPAN_NODE_EXECUTE, SPAN_TASK_EXECUTE, span
+from vouch.observability.context import current_correlation
 
 from langgraph.graph import StateGraph, START, END
 from langchain.agents import create_agent
@@ -35,6 +33,9 @@ Anything that MUST happen -> node code
 """
 
 logger = get_logger(__name__)
+
+DEFAULT_LIMITS = TaskLimits()
+MAX_TASKS_PER_ITERATION = 5
 
 @dataclass
 class AgentRuntimeContext:
@@ -268,6 +269,10 @@ def validate_tasks(tasks: list[Task]) -> bool:
     Ensure that tasks are well-formed, within budget, and do not conflict with each other.
     """
 
+    if len(tasks) > MAX_TASKS_PER_ITERATION and MAX_TASKS_PER_ITERATION > 0:
+        logger.warning("Too many tasks proposed by orchestrator", extra={"event": "task.plan_too_many", "component": "agents", "proposed_count": len(tasks), "max_allowed": MAX_TASKS_PER_ITERATION, "outcome": "rejected"})
+        return False
+
     # Check for duplicate task IDs
     task_ids = [task.task_id for task in tasks]
     if len(task_ids) != len(set(task_ids)):
@@ -283,6 +288,9 @@ def validate_tasks(tasks: list[Task]) -> bool:
     # Additional validation logic can be added here (e.g., budget checks, recursion limits)
 
     return True
+
+async def is_budget_halted(ctx: WorkerContext, investigation_id: str) -> bool:
+    return await ctx.tool_gateway.is_exhausted(investigation_id)
 
 async def build_graph(ctx: WorkerContext):
     """
@@ -313,106 +321,81 @@ async def build_graph(ctx: WorkerContext):
         for role in AgentRole
     }
 
-    async def run_persisted_node(node_name: str, investigation_id: UUID, operation, task_id: UUID | None = None):
-        started_at = datetime.datetime.now(datetime.timezone.utc)
-        async with ctx.session_factory() as session:
-            async with session.begin():
-                node_execution_id = (
-                    await session.execute(
-                        insert(NodeExecutions).values(
-                            investigation_id=investigation_id,
-                            node_name=node_name,
-                            task_id=task_id,
-                            status="running",
-                            started_at=started_at,
-                        ).returning(NodeExecutions.node_execution_id)
-                    )
-                ).scalar_one()
-
-        started = time.perf_counter()
-        try:
-            with bind_correlation(
-                investigation_id=str(investigation_id),
-                task_id=str(task_id) if task_id else None,
-                node_execution_id=str(node_execution_id),
-                entry_point="graph",
-            ):
-                with span(
-                    SPAN_TASK_EXECUTE if task_id else SPAN_NODE_EXECUTE,
-                    {
-                        ATTR_INVESTIGATION_ID: str(investigation_id),
-                        ATTR_NODE_EXECUTION_ID: str(node_execution_id),
-                        **({ATTR_TASK_ID: str(task_id)} if task_id else {}),
-                    },
-                ):
-                    result = await operation(node_execution_id)
-                status = "completed"
-                record_counter("vouch.node.executions", "Graph node executions", attributes={"node": node_name, "outcome": "completed"})
-                return result
-        except BaseException:
-            status = "failed"
-            record_counter("vouch.node.executions", "Graph node executions", attributes={"node": node_name, "outcome": "failed"})
-            raise
-        finally:
-            record_duration("vouch.node.duration", "Graph node execution duration", (time.perf_counter() - started) * 1000, attributes={"node": node_name})
-            async with ctx.session_factory() as session:
-                async with session.begin():
-                    await session.execute(
-                        update(NodeExecutions)
-                        .where(NodeExecutions.node_execution_id == node_execution_id)
-                        .values(
-                            status=status,
-                            finished_at=datetime.datetime.now(datetime.timezone.utc),
-                        )
-                    )
-
+    @agent_node(
+        ctx,
+        node_name=lambda state: state["task"].assigned_to.value,
+        task_id=lambda state: state["task"].task_id,
+    )
     async def execute_task(state: TaskExecutionInput):
         task: Task = state["task"]
+        node_execution_id = UUID(current_correlation()["node_execution_id"])
 
-        async def operation(node_execution_id: UUID):
-            agent = agents[task.assigned_to]
-            result = await agent.ainvoke(
-                {
-                    "messages": [{
-                        "role": "user", "content": task.model_dump_json(indent=2)
-                    }]
-                },
-                context=AgentRuntimeContext(
-                    investigation_id=state["investigation_id"],
-                    agent_role=task.assigned_to,
-                    task_id=task.task_id,
+        agent = agents[task.assigned_to]
+
+        try:
+            result = await asyncio.wait_for(
+                agent.ainvoke(
+                    {
+                        "messages": [{
+                            "role": "user", "content": task.model_dump_json(indent=2)
+                        }]
+                    },
+                    context=AgentRuntimeContext(
+                        investigation_id=state["investigation_id"],
+                        agent_role=task.assigned_to,
+                        task_id=task.task_id,
+                    ),
                 ),
+                timeout=(task.limits or DEFAULT_LIMITS).max_runtime_s,
             )
-
-            batch = EvidenceCandidateBatch.model_validate(result["structured_response"])
-            drafts = await materialize_drafts(
-                ctx,
-                state["submission_id"],
-                state["investigation_id"],
-                node_execution_id,
-                batch,
-                task,
+        except TimeoutError:
+            logger.warning(
+                "Task execution timed out",
+                extra={
+                    "event": "task.timeout",
+                    "component": "agents",
+                    "investigation_id": str(state["investigation_id"]),
+                    "task_id": str(task.task_id),
+                    "role": task.assigned_to.value,
+                    "outcome": "timeout",
+                },
             )
-
             return {
-                "drafts": drafts,
+                "drafts": [],
                 "worker_results": [WorkerResult(
                     task_id=task.task_id,
                     agent=task.assigned_to,
-                    status=Status.COMPLETED,
-                    candidate_count=len(batch.candidates),
-                    errors=[],
+                    status=Status.FAILED,
+                    candidate_count=0,
+                    errors=["Task execution timed out"],
                 )],
             }
 
-        return await run_persisted_node(
-            task.assigned_to.value,
+        batch = EvidenceCandidateBatch.model_validate(result["structured_response"])
+        drafts = await materialize_drafts(
+            ctx,
+            state["submission_id"],
             state["investigation_id"],
-            operation,
-            task.task_id,
+            node_execution_id,
+            batch,
+            task,
         )
 
+        return {
+            "drafts": drafts,
+            "worker_results": [WorkerResult(
+                task_id=task.task_id,
+                agent=task.assigned_to,
+                status=Status.COMPLETED,
+                candidate_count=len(batch.candidates),
+                errors=[],
+            )],
+        }
+
     async def ledger_writer(state: InvestigationState):
+        if any(result.status == Status.FAILED for result in state["worker_results"]):
+            return {"drafts": [], "accepted_evidences": []}
+
         try:
             drafts = state["drafts"]
 
@@ -426,67 +409,81 @@ async def build_graph(ctx: WorkerContext):
         return {
             "drafts": [],
             "accepted_evidences": [e.evidence_id for e in accepted],
-
         }
 
+    @agent_node(ctx, "hypotheses_agent")
     async def hypothesis(state: InvestigationState):
-        async def operation(_: UUID):
-            result = await agents[AgentRole.HYPOTHESIS_AGENT].ainvoke(
-                {
-                    "messages": [{
-                        "role": "user",
-                        "content": "Generate hypotheses based on the following evidence: {}".format(
-                            state["accepted_evidences"],
-                        )
-                    }]
-                },
-                context=AgentRuntimeContext(
-                    investigation_id=state["investigation_id"],
-                    agent_role=AgentRole.HYPOTHESIS_AGENT,
-                ),
-            )
-            structured = HypothesesOutput.model_validate(result["structured_response"])
-            return {"hypotheses": structured.hypotheses}
+        if any(result.status == Status.FAILED for result in state["worker_results"]):
+            return {"hypotheses": []}
 
-        return await run_persisted_node("hypotheses_agent", state["investigation_id"], operation)
+        snapshot = await ctx.ledger.get_snapshot(str(state["investigation_id"]))
 
+        result = await agents[AgentRole.HYPOTHESIS_AGENT].ainvoke(
+            {
+                "messages": [{
+                    "role": "user",
+                    "content": "Generate hypotheses based on the following snapshot of the evidences: {}".format(
+                        snapshot,
+                    )
+                }]
+            },
+            context=AgentRuntimeContext(
+                investigation_id=state["investigation_id"],
+                agent_role=AgentRole.HYPOTHESIS_AGENT,
+            ),
+        )
+
+        structured = HypothesesOutput.model_validate(result["structured_response"])
+
+        return {"hypotheses": structured.hypotheses}
+
+    @agent_node(ctx, "verifier")
     async def verifier(state: InvestigationState):
-        async def operation(_: UUID):
-            result = await agents[AgentRole.VERIFIER].ainvoke(
-                {
-                    "messages": [{
-                        "role": "user",
-                        "content": "Verify the following evidence: {} and hypotheses: {}\n\nOriginal request: {}".format(
-                            state["accepted_evidences"],
-                            state["hypotheses"],
-                            state["original_request"]
-                        )
-                    }]
-                },
-                context=AgentRuntimeContext(
-                    investigation_id=state["investigation_id"],
-                    agent_role=AgentRole.VERIFIER,
-                ),
-            )
-            structured = VerifierOutput.model_validate(result["structured_response"])
-            return {
-                "verdict": structured.verdict,
-                "hypotheses": [],
-                "accepted_evidences": [],
-                "verifier_assessments": structured.verifier_assessments,
-            }
+        if any(result.status == Status.FAILED for result in state["worker_results"]):
+            return {"verdict": None, "verifier_assessments": []}
 
-        return await run_persisted_node("verifier", state["investigation_id"], operation)
+        result = await agents[AgentRole.VERIFIER].ainvoke(
+            {
+                "messages": [{
+                    "role": "user",
+                    "content": "Verify the following hypotheses: {}\n\nOriginal request: {}\n\nQuery the ledger to inspect a particular evidence based on the referenced id".format(
+                        state["hypotheses"],
+                        state["original_request"]
+                    )
+                }]
+            },
+            context=AgentRuntimeContext(
+                investigation_id=state["investigation_id"],
+                agent_role=AgentRole.VERIFIER,
+            ),
+        )
 
+        structured = VerifierOutput.model_validate(result["structured_response"])
+
+        return {
+            "verdict": structured.verdict,
+            "hypotheses": [],
+            "accepted_evidences": [],
+            "verifier_assessments": structured.verifier_assessments,
+        }
+
+    @agent_node(ctx, "synthesis")
     async def synthesis(state: InvestigationState):
-        async def operation(_: UUID):
+        if any(result.status == Status.FAILED for result in state["worker_results"]):
+            structured = SynthesisOutput(
+                response="Investigation could not complete because one or more tasks timed out.",
+                decision="inconclusive",
+            )
+        else:
             result = await agents[AgentRole.SYNTHESIS].ainvoke(
                 {
                     "messages": [{
                         "role": "user",
-                        "content": "Based on the following verdict, it's supporting and refuting claims, and the original request, synthesize a final report: {}".format(
+                        "content": "Based on the following verdict and assessment, it's supporting and refuting claims, and the original request, synthesize a final report: {}\n\n{} based on the original request - {}".format(
                             state["verdict"],
-                        )
+                            state["verifier_assessments"],
+                            state["original_request"]
+                        ),
                     }]
                 },
                 context=AgentRuntimeContext(
@@ -494,91 +491,101 @@ async def build_graph(ctx: WorkerContext):
                     agent_role=AgentRole.SYNTHESIS,
                 ),
             )
+
             structured = SynthesisOutput.model_validate(result["structured_response"])
-            return {
-                "synthesis": Synthesis(
-                    decision=DecisionRecord(
-                        decision_id=uuid4(),
-                        investigation_id=state["investigation_id"],
-                        status=DecisionStatus.DECIDED if structured.decision != "inconclusive" else DecisionStatus.INSUFFICIENT_EVIDENCE,
-                        verdicts=[state["verdict"]] if state["verdict"] else [],
-                        resolved_hypotheses_ids=[],
-                        unresolved_hypotheses_ids=[],
-                        contradictions=[],
-                        evidence_confidence="medium",
-                        evidence_freshness="mixed",
-                        decided_at=datetime.datetime.now(datetime.timezone.utc),
-                    ),
-                    response=structured.response,
-                )
-            }
 
-        return await run_persisted_node("synthesis", state["investigation_id"], operation)
-
-    async def orchestrator(state: InvestigationState):
-        async def operation(node_execution_id: UUID):
-            if state["iterations"] == 0:
-                msg = state["original_request"]
-            else:
-                msg = "Original request: {}\n\nCurrent findings: {}".format(
-                    state["original_request"],
-                    state["verifier_assessments"]
-                )
-
-            result = await agents[AgentRole.ORCHESTRATOR].ainvoke(
-                {
-                    "messages": [{
-                        "role": "user",
-                        "content": msg,
-                    }]
-                },
-                context=AgentRuntimeContext(
+        return {
+            "synthesis": Synthesis(
+                decision=DecisionRecord(
+                    decision_id=uuid4(),
                     investigation_id=state["investigation_id"],
-                    agent_role=AgentRole.ORCHESTRATOR,
+                    status=DecisionStatus.DECIDED if structured.decision != "inconclusive" else DecisionStatus.INSUFFICIENT_EVIDENCE,
+                    verdicts=[state["verdict"]] if state["verdict"] else [],
+                    resolved_hypotheses_ids=structured.resolved_hypotheses_ids,
+                    unresolved_hypotheses_ids=structured.unresolved_hypotheses_ids,
+                    contradictions=structured.contradictions,
+                    decided_at=datetime.datetime.now(datetime.timezone.utc),
                 ),
+                evidence_refs=structured.evidence_refs,
+                response=structured.response,
             )
-            structured = OrchestratorOutput.model_validate(result["structured_response"])
-            tasks = structured.tasks if validate_tasks(structured.tasks) else []
-            disposition = structured.disposition if tasks or not structured.tasks else "malformed_tasks"
+        }
 
-            if not tasks:
-                logger.warning(
-                    "Orchestrator produced no actionable tasks",
-                    extra={
-                        "event": "task.plan_empty",
-                        "component": "agents",
-                        "investigation_id": state["investigation_id"],
-                        "reason": disposition,
-                        "outcome": "empty",
-                    },
-                )
-            else:
-                async with ctx.session_factory() as session:
-                    async with session.begin():
-                        for task in tasks:
-                            await session.execute(
-                                insert(TaskRecords).values(
-                                    task_id=task.task_id,
-                                    investigation_id=state["investigation_id"],
-                                    orchestrator_node_execution_id=node_execution_id,
-                                    assigned_to=task.assigned_to.value,
-                                    objective=task.objective,
-                                    scoped_refs=list(task.scoped_refs),
-                                    limits=task.limits.model_dump(mode="json") if task.limits else None,
-                                )
+    @agent_node(ctx, "orchestrator")
+    async def orchestrator(state: InvestigationState):
+        node_execution_id = UUID(current_correlation()["node_execution_id"])
+
+        if state["iterations"] == 0:
+            msg = state["original_request"]
+        else:
+            if (state["iterations"] >= DEFAULT_LIMITS.max_iterations) or await is_budget_halted(ctx, str(state["investigation_id"])):
+                return {
+                    "task_plan": TaskPlan(
+                        investigation_id=state["investigation_id"],
+                        tasks=[],
+                        disposition="exhausted",
+                    ),
+                    "orchestrator_node_execution_id": node_execution_id,
+                    "iterations": state["iterations"],
+                }
+
+            msg = "Original request: {}\n\nCurrent findings: {}".format(
+                state["original_request"],
+                state["verifier_assessments"]
+            )
+
+        result = await agents[AgentRole.ORCHESTRATOR].ainvoke(
+            {
+                "messages": [{
+                    "role": "user",
+                    "content": msg,
+                }]
+            },
+            context=AgentRuntimeContext(
+                investigation_id=state["investigation_id"],
+                agent_role=AgentRole.ORCHESTRATOR,
+            ),
+        )
+        structured = OrchestratorOutput.model_validate(result["structured_response"])
+        tasks = structured.tasks if validate_tasks(structured.tasks) else []
+        disposition = structured.disposition if tasks or not structured.tasks else "malformed_tasks"
+
+        if not tasks:
+            logger.warning(
+                "Orchestrator produced no actionable tasks",
+                extra={
+                    "event": "task.plan_empty",
+                    "component": "agents",
+                    "investigation_id": state["investigation_id"],
+                    "reason": disposition,
+                    "outcome": "empty",
+                },
+            )
+        else:
+            async with ctx.session_factory() as session:
+                async with session.begin():
+                    for task in tasks:
+                        await session.execute(
+                            insert(TaskRecords).values(
+                                task_id=task.task_id,
+                                investigation_id=state["investigation_id"],
+                                orchestrator_node_execution_id=node_execution_id,
+                                assigned_to=task.assigned_to.value,
+                                objective=task.objective,
+                                scoped_refs=list(task.scoped_refs),
+                                limits=task.limits.model_dump(mode="json") if task.limits else None,
                             )
+                        )
 
-            return {
-                "task_plan": TaskPlan(
-                    investigation_id=state["investigation_id"],
-                    tasks=tasks,
-                    disposition=disposition,
-                ),
-                "orchestrator_node_execution_id": node_execution_id,
-                "iterations": state["iterations"] + 1,
-            }
-
-        return await run_persisted_node("orchestrator", state["investigation_id"], operation)
+        return {
+            "task_plan": TaskPlan(
+                investigation_id=state["investigation_id"],
+                tasks=tasks,
+                disposition=disposition,
+            ),
+            "orchestrator_node_execution_id": node_execution_id,
+            "iterations": state["iterations"] + 1,
+        }
 
     def delegate_tasks(state: InvestigationState):
         plan = state["task_plan"]
@@ -603,13 +610,26 @@ async def build_graph(ctx: WorkerContext):
         if not plan:
             return "no_actionable_tasks"
 
-        if not plan.tasks:
-            return "no_actionable_tasks"
+        if plan.disposition == "exhausted":
+            return "exhausted"
 
         if plan.disposition == "dispatch":
-            return "delegate_tasks"
+            return delegate_tasks(state)
         else:
             return plan.disposition
+
+    async def verifier_routing(state: InvestigationState):
+        if any(result.status == Status.FAILED for result in state["worker_results"]):
+            return "synthesis"
+
+        if state["verdict"] is not None:
+            return "synthesis"
+
+        if state["iterations"] >= DEFAULT_LIMITS.max_iterations or await is_budget_halted(ctx, str(state["investigation_id"])):
+            return "synthesis"
+
+        return "orchestrator"
+
 
     try:
         # Use a connection pool for checkpointer as multiple concurrent investigations may be running and writing to the same Postgres database.
@@ -619,7 +639,6 @@ async def build_graph(ctx: WorkerContext):
         builder = StateGraph(InvestigationState)
 
         builder.add_node("orchestrator", orchestrator)
-        builder.add_node("delegate_tasks", delegate_tasks)
         builder.add_node("execute_task", execute_task)
         builder.add_node("ledger_writer", ledger_writer)
         builder.add_node("hypotheses_agent", hypothesis)
@@ -631,21 +650,21 @@ async def build_graph(ctx: WorkerContext):
             "orchestrator",
             task_validation_routing,
             {
-                "delegate_tasks": "delegate_tasks",
                 "no_actionable_tasks": "verifier",
                 "blocked": "verifier",
-                "malformed_tasks": "verifier"
+                "malformed_tasks": "verifier",
+                "exhausted": "synthesis",
             })
-        builder.add_edge("delegate_tasks", "execute_task")
         builder.add_edge("execute_task", "ledger_writer")
         builder.add_edge("ledger_writer", "hypotheses_agent")
         builder.add_edge("hypotheses_agent", "verifier")
         builder.add_conditional_edges(
             "verifier",
-            lambda state: "synthesis" if state["verdict"] is not None else "continue",
+            verifier_routing,
             {
                 "synthesis": "synthesis",
-                "continue": "orchestrator"
+                "continue": "orchestrator",
+                "exhausted": "synthesis",
             }
         )
         builder.add_edge("synthesis", END)

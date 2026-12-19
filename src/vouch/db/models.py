@@ -1,7 +1,6 @@
 from datetime import datetime
 from enum import Enum
 import uuid
-from sqlalchemy import Enum as SAEnum
 
 from sqlalchemy import (
     TIMESTAMP,

@@ -1,7 +1,9 @@
 from typing import Any
 from time import perf_counter
 from uuid import UUID
+import asyncio
 
+from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 from vouch.agents.models import InvestigationState, SynthesisOutput
 from vouch.ingestion import Channel
@@ -22,7 +24,7 @@ logger = get_logger(__name__)
 
 
 @retry(max_attempts=3)
-async def investigate(submission_id: UUID, investigation_id: UUID, graph: CompiledStateGraph, msg: CanonicalMessage) -> SynthesisOutput:
+async def investigate(submission_id: UUID, investigation_id: UUID, graph: CompiledStateGraph, msg: CanonicalMessage) -> SynthesisOutput | None:
     snapshot = await graph.aget_state({
         "configurable": {
             "thread_id": str(investigation_id)
@@ -73,19 +75,35 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
         )
         return None
 
-    # persist in db with investigation_id & status
-    result = await graph.ainvoke(
-        state,
-        config={
-            "configurable": {
-                "thread_id": str(investigation_id)
+    try:
+        # persist in db with investigation_id & status
+        result = await asyncio.wait_for(graph.ainvoke(
+            state,
+            config={
+                "configurable": {
+                    "thread_id": str(investigation_id)
+                },
+                "recursion_limit": 30,
             },
-            "recursion_limit": 30,
-        },
-        durability="sync"
-    )
-    return SynthesisOutput.model_validate(result)
+            durability="sync"
+        ), timeout=180)
 
+        return SynthesisOutput.model_validate(result)
+
+    except (GraphRecursionError, TimeoutError) as e:
+        logger.error(
+            "Investigation failed due to recursion or timeout",
+            extra={
+                "event": "investigation.failed",
+                "investigation_id": str(investigation_id),
+                "error": str(e)
+            }
+        )
+
+        return SynthesisOutput(
+            response="Investigation failed due to recursion or timeout",
+            decision="inconclusive",
+        )
 
 async def run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any) -> InvestigationOutput:
     started = perf_counter()
@@ -130,6 +148,10 @@ async def _run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID,
         # parallel fan-out
         # fan-in: single ledger writer
         result = await investigate(submission_id, investigation_id, graph, canonical_msg)
+
+        if result is None:
+            # Fetch investigation result from the database if already completed
+            raise ValueError(f"Investigation {investigation_id} has already been completed or is in an invalid state.")
 
         return InvestigationOutput(
             synthesis=result,

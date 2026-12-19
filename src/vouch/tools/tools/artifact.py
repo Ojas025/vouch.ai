@@ -3,8 +3,7 @@ from pathlib import Path
 from uuid import UUID
 
 from pydantic import BaseModel, Field
-from vouch.agents.llm import LLMClient, LLMProfile
-from vouch.agents.models import Capability
+from vouch.agents.llm import Capability, LLMClient, LLMProfile
 from vouch.agents.utils import load_prompt
 from vouch.agents.registry import PROMPTS_DIR
 from vouch.docling import parse_attachments

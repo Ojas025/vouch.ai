@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql import func, update
 from vouch.agents.models import AgentProfile, AgentRole
 from vouch.agents.registry import PROFILES
-from vouch.db.models import ToolCalls
+from vouch.db.models import InvestigationToolBudgets, Investigations, ToolCalls
 from vouch.logger import get_logger
 from vouch.observability.audit import AuditEvent, auditor
 from vouch.observability.context import bind_correlation
@@ -47,6 +47,44 @@ class ToolGateway:
         self.budget_manager = budget_manager
 
         self._halted: dict[str, Any] = {}
+
+    async def is_exhausted(self, investigation_id: str, tool_limits: dict[str, int] | None = None) -> bool:
+        """Check if the budget for an investigation is exhausted."""
+
+        if self._halted.get(investigation_id, False):
+            return True
+
+        try:
+            async with self.session_factory() as session:
+                async with session.begin():
+
+                    # Check investigation tool limit
+                    investigation = await session.get(Investigations, investigation_id)
+                    if investigation is None:
+                        return True
+
+                    if investigation.tool_calls_used >= investigation.tool_call_limit:
+                        return True
+
+                    if tool_limits is None:
+                        return False
+
+                    for tool_name, limit in tool_limits.items():
+                        budget = await session.scalar(
+                            select(InvestigationToolBudgets).where(
+                                InvestigationToolBudgets.investigation_id == investigation_id,
+                                InvestigationToolBudgets.tool_name == tool_name,
+                            )
+                        )
+                        if budget is not None and budget.tool_calls_used >= limit:
+                            return True
+
+        except Exception as e:
+            # Log the exception if needed
+            print(f"Error checking budget exhaustion: {e}")
+            return False
+
+        return False
 
     async def _get_or_update_tool_call(self, investigation_id: str, tool_call_id: str, tool_name: str, tool_version: str, agent_role: str, task_id: str, arguments: dict) -> ToolAdmissionResponse | None:
         investigation_uuid = UUID(str(investigation_id))
@@ -108,6 +146,9 @@ class ToolGateway:
 
                     elif existing.status == "failed":
                         return ToolAdmissionResponse(is_permitted=False, attempts=existing.attempts, status=existing.status, failure_reason=ToolFailureReason(existing.failure_reason))
+
+                    elif existing.status == "running":
+                        return ToolAdmissionResponse(is_permitted=False, attempts=existing.attempts, status=existing.status)
 
                 except Exception as e:
                     logger.error(
@@ -211,6 +252,9 @@ class ToolGateway:
                 if resp.failure_reason is not None:
                     return _failed_response(resp.failure_reason)
 
+            elif resp.status == "running":
+                raise RetryableToolError("Tool call is already running")
+
         # Resolve tool from registry
         tool = self.registry.resolve(req.tool_name)
         if not tool:
@@ -263,30 +307,38 @@ class ToolGateway:
 
         if not rate_allowed:
             _emit(AuditEvent.TOOL_CALL_FAILED, dispatched=False, reason_code=ToolFailureReason.RATE_LIMIT_REACHED, error_category="rate_limiter")
-
+            await self._update_tool_call_result(
+                tool_call_id,
+                elapsed_ms=0.0,
+                failure_reason=ToolFailureReason.RATE_LIMIT_REACHED,
+                is_retryable=True,
+            )
             raise RetryableToolError("Rate limit reached")
 
         # Check investigation budget
         if self._halted.get(investigation_id, False):
-            admitted = False
+            budget_failure = ToolFailureReason.INVESTIGATION_BUDGET_EXCEEDED
         else:
-            admitted = await self.budget_manager.try_consume(
+            budget_failure = await self.budget_manager.try_consume(
                 investigation_id,
                 tool_name=req.tool_name,
                 limit=tool.max_calls_per_investigation,
             )
 
-        if not admitted:
-            self._halted[investigation_id] = True
+        if budget_failure is not None:
+            if budget_failure == ToolFailureReason.INVESTIGATION_BUDGET_EXCEEDED:
+                self._halted[investigation_id] = True
+                _emit(AuditEvent.INVESTIGATION_HALTED)
+                return _failed_response(ToolFailureReason.INVESTIGATION_BUDGET_EXCEEDED)
 
-            _emit(AuditEvent.INVESTIGATION_HALTED)
-            _emit(
-                AuditEvent.TOOL_CALL_FAILED,
-                dispatched=False,
-                reason_code=ToolFailureReason.INVESTIGATION_HALTED,
-                error_category="investigation_halted",
-            )
-            return _failed_response(ToolFailureReason.INVESTIGATION_HALTED)
+            else:
+                _emit(
+                    AuditEvent.TOOL_CALL_FAILED,
+                    dispatched=False,
+                    reason_code=budget_failure,
+                    error_category="budget_exceeded",
+                )
+                return _failed_response(budget_failure)
 
         # First point at which dispatched=True is truthful.
         _emit(AuditEvent.TOOL_CALL_EXECUTION_STARTED, tool_side_effects=tool.side_effects, tool_version=tool.version, dispatched=True)
@@ -333,8 +385,10 @@ class ToolGateway:
 
             _emit(AuditEvent.TOOL_CALL_TIMED_OUT, dispatched=True, reason_code=ToolFailureReason.TOOL_TIMEOUT, error_category=type(e).__name__, duration_ms=elapsed)
             if tool.side_effects in (ToolSideEffects.WRITE, ToolSideEffects.DESTRUCTIVE):
+                await self._update_tool_call_result(tool_call_id, elapsed_ms=elapsed, failure_reason=ToolFailureReason.TOOL_TIMEOUT)
                 return _failed_response(ToolFailureReason.TOOL_TIMEOUT, elapsed_ms=elapsed)
 
+            await self._update_tool_call_result(tool_call_id, elapsed_ms=elapsed, failure_reason=ToolFailureReason.TOOL_TIMEOUT, is_retryable=True)
             raise RetryableToolError("Tool call timed out") from e
 
         except RetryableToolError as e:

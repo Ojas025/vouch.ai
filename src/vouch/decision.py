@@ -45,6 +45,4 @@ class DecisionRecord(BaseModel):
     resolved_hypotheses_ids: list[str]
     unresolved_hypotheses_ids: list[str]
     contradictions: list[Contradiction]
-    evidence_confidence: Literal["low", "medium", "high"]
-    evidence_freshness: Literal["stale", "mixed", "fresh"]
     decided_at: datetime

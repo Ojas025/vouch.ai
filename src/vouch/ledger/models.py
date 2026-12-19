@@ -86,9 +86,7 @@ class Evidence(BaseModel):
 
 class LedgerItemSnapshot(BaseModel):
     """What agents read. Immutable; a new ledger write means a new snapshot, never a mutation."""
-    snapshot_id: str
     investigation_id: str
-    evidence_ids: list[str]
+    evidence_ids: list[Evidence]
     entities: list[EntityIdRef]
     created_at: datetime
-    policy_version: str

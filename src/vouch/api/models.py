@@ -70,17 +70,26 @@ class WhatsAppWebhookRequest(ProviderPayload):
 
 # ================ Telegram Webhook Models =====================
 
-class TelegramMessage(BaseModel):
+class TelegramUser(BaseModel):
     model_config = ConfigDict(extra="allow", strict=True)
 
-    from_: TelegramUser | None = Field(default=None, alias="from")
-    chat: TelegramChat
+    id: int
+    is_bot: bool
+    first_name: str
 
 
 class TelegramChat(BaseModel):
     model_config = ConfigDict(extra="allow", strict=True)
 
     id: int
+
+
+class TelegramMessage(BaseModel):
+    model_config = ConfigDict(extra="allow", strict=True)
+
+    from_: TelegramUser | None = Field(default=None, alias="from")
+    chat: TelegramChat
+
 
 class TelegramWebhookRequest(BaseModel):
     model_config = ConfigDict(extra="allow", strict=True)

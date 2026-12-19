@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from vouch.agents.llm import LLMProfile
-from vouch.agents.models import AgentProfile, AgentRole, Capability, EvidenceCandidateBatch, HypothesesOutput, OrchestratorOutput, SynthesisOutput, VerifierOutput
+from vouch.agents.llm import Capability, LLMProfile
+from vouch.agents.models import AgentProfile, AgentRole, EvidenceCandidateBatch, HypothesesOutput, OrchestratorOutput, SynthesisOutput, VerifierOutput
 from vouch.tools.models import ToolDefinition, ToolSideEffects
 from vouch.tools.tools.entity import EntityIntelArgs, EntityIntelOutput, entity_intel
 from vouch.tools.tools.web import ExtractPageContentArgs, ExtractPageContentOutput, ScreenshotPageArgs, ScreenshotPageOutput, WebInspectArgs, WebInspectOutput, WebSearchArgs, extract_page_content, screenshot_page, web_inspect, web_search

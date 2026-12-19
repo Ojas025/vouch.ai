@@ -4,11 +4,10 @@ import operator
 from typing import Annotated, Literal, TypedDict
 from uuid import UUID, uuid4
 
-from litellm.litellm_core_utils.streaming_chunk_builder_utils import concatenate_base64_list
 from pydantic import BaseModel, ConfigDict, Field
 
-from vouch.agents.llm import Capability, LLMProfile
-from vouch.decision import DecisionRecord, Verdict
+from vouch.agents.llm import LLMProfile
+from vouch.decision import Contradiction, DecisionRecord, Verdict
 from vouch.ledger.models import EvidenceDraft, SourceRef
 from vouch.preprocessing.models import EntityType
 from vouch.security import EntityIdRef, Provenance, TrustLevel
@@ -21,7 +20,6 @@ class ClaimType(str, Enum):
 class Hypotheses(BaseModel):
     hypotheses_id: str
     investigation_id: str
-    snapshot_id: str # claim_id only valid for a particular snapshot_id
     subject: EntityIdRef | Literal["SUBMISSION"]
     object: str
     asserted: bool = True
@@ -135,13 +133,14 @@ class WorkerResult(BaseModel):
 class Synthesis(BaseModel):
     decision: DecisionRecord
     response: str
+    evidence_refs: list[str] = Field(default_factory=list)
 
 class TaskPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     investigation_id: UUID
     tasks: list[Task] = Field(default_factory=list)
-    disposition: Literal["dispatch", "no_actionable_tasks", "blocked", "malformed_tasks"]
+    disposition: Literal["dispatch", "no_actionable_tasks", "blocked", "malformed_tasks", "exhausted"]
 
 class InvestigationState(TypedDict):
     investigation_id: UUID
@@ -187,3 +186,7 @@ class VerifierOutput(BaseModel):
 class SynthesisOutput(BaseModel):
     response: str
     decision: Literal["inconclusive", "risky", "safe"]
+    resolved_hypotheses_ids: list[str] = Field(default_factory=list)
+    unresolved_hypotheses_ids: list[str] = Field(default_factory=list)
+    contradictions: list[Contradiction] = Field(default_factory=list)
+    evidence_refs: list[str] = Field(default_factory=list)
