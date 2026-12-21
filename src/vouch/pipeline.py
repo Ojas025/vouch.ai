@@ -6,6 +6,7 @@ import asyncio
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 from vouch.agents.models import InvestigationState, SynthesisOutput
+from vouch.context import WorkerContext
 from vouch.ingestion import Channel
 from vouch.docling import parse_attachments
 from vouch.downloader import download_media
@@ -120,7 +121,7 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
             decision="inconclusive",
         )
 
-async def run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any) -> InvestigationOutput:
+async def run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any) -> InvestigationOutput:
     started = perf_counter()
 
     with bind_correlation(
@@ -130,7 +131,7 @@ async def run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID, 
     ):
         try:
             with span(SPAN_INVESTIGATION_FANOUT, {"vouch.investigation.id": str(investigation_id)}):
-                result = await _run(graph, channel, submission_id, investigation_id, payload)
+                result = await _run(ctx, graph, channel, submission_id, investigation_id, payload)
             record_counter("vouch.investigations", "Investigations processed", attributes={"outcome": "completed"})
             return result
         except Exception:
@@ -140,7 +141,8 @@ async def run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID, 
             record_duration("vouch.investigation.duration", "Investigation processing duration", (perf_counter() - started) * 1000)
 
 
-async def _run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any) -> InvestigationOutput:
+
+async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any) -> InvestigationOutput:
     # adapt to IncomingMessage
     msg: IncomingMessage = adapt(channel, str(submission_id), str(investigation_id), payload)
 
@@ -148,7 +150,7 @@ async def _run(graph: CompiledStateGraph, channel: Channel, submission_id: UUID,
     canonical_msg: CanonicalMessage = preprocess(msg)
 
     # - download media
-    await download_media(msg, canonical_msg)
+    await download_media(ctx.session_factory, msg, canonical_msg)
 
     attachment_text = parse_attachments([
         media for media in msg.media

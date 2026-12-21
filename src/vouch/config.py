@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     virustotal_api_key: str = ""
     urlscan_api_key: str = ""   # urlscan free tier works unauthenticated
 
+    minio_access_key_id: str = Field(default="", alias="MINIO_ACCESS_KEY_ID")
+    minio_secret_access_key: str = Field(default="", alias="MINIO_SECRET_ACCESS_KEY")
+    minio_bucket_name: str = Field(default="vouch-artifacts", alias="MINIO_BUCKET_NAME")
+    minio_endpoint_url: str = Field(default="http://localhost:9000", alias="MINIO_ENDPOINT_URL")
+
     # LLM provider
     llm_model: str = Field(default="minicpm", alias="VOUCH_LLM_MODEL")
     llm_base_url: str = Field(default="http://127.0.0.1:8080/v1", alias="VOUCH_LLM_BASE_URL")

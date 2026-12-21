@@ -11,3 +11,5 @@
 - Always work on a separate branch, unless asked otherwise for a small task. Do not make too many commits, always use commit prefixes and scope.
 - Do not add multiline comments or docstrings, keep them minimal and informative
 - For writing tests, always use the @test-driven-development skill.
+
+<!--codex resume 01a26ace-00fd-7dc3-a2c1-dc48abe12cf9-->

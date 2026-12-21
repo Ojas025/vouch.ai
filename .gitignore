@@ -25,3 +25,4 @@ docs/INTERVIEW_GUIDE.md
 .hypothesis
 
 .codex
+docker/minio.license

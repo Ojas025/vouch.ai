@@ -27,6 +27,7 @@ class AttachmentMetadata(BaseModel):
     file_size_bytes: int = 0
     sha256: str | None = None # filled after fetching attachment
     blob_ref: str | None = None # filled after fetching attachment
+    artifact_id: str | None = None
     download_metadata: MediaDownloadMetadata | None = None
     file_path: Path | None = None
 

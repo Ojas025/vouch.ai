@@ -11,6 +11,7 @@ dependencies = [
     "alembic>=1.20.0",
     "androguard>=4.1.4",
     "bandit>=1.9.4",
+    "boto3>=1.43.114",
     "cachetools>=7.2.1",
     "disarm>=0.17.2",
     "docling>=2.151.1",

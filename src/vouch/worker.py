@@ -319,6 +319,7 @@ class Worker:
 
                     try:
                         processing = asyncio.create_task(pipeline.run(
+                            ctx=self.ctx,
                             graph=self.graph,
                             channel=event["channel"],
                             submission_id=investigation.submission_id,

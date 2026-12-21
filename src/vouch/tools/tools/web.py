@@ -12,14 +12,23 @@ import struct
 import tempfile
 import unicodedata
 from urllib.parse import urldefrag, urljoin, urlparse, urlsplit
+from uuid import UUID
 
 import httpx
 from pydantic import AnyHttpUrl, BaseModel, Field, TypeAdapter, ValidationError
 from tavily import AsyncTavilyClient, BadRequestError, InvalidAPIKeyError, MissingAPIKeyError, UsageLimitExceededError
 
 from tavily.errors import ForbiddenError
+from vouch.artifacts import persist_artifact
 from vouch.config import settings
+from vouch.db.session import SessionLocal
 from vouch.logger import get_logger
+from vouch.observability.context import (
+    investigation_id as correlation_investigation_id,
+    node_execution_id as correlation_node_execution_id,
+    tool_call_id as correlation_tool_call_id,
+)
+from vouch.preprocessing.models import Modality
 from vouch.security import Provenance, TrustLevel
 from vouch.utils import uuid7
 
@@ -439,6 +448,33 @@ def _get_artifacts_dir() -> Path:
 
     return artifacts_dir
 
+async def _persist_screenshot_artifact(path: Path) -> UUID | None:
+    """Record the captured screenshot in the artifact ledger.
+
+    Only runs when correlation context is bound (real tool dispatch), so direct
+    calls without an investigation skip persistence instead of failing.
+    """
+    investigation = correlation_investigation_id.get()
+    tool_call = correlation_tool_call_id.get()
+    if not investigation or not tool_call:
+        return
+
+    node_execution = correlation_node_execution_id.get()
+    async with SessionLocal() as session:
+        async with session.begin():
+            return await persist_artifact(
+                session=session,
+                file_path=path,
+                investigation_id=UUID(investigation),
+                acquisition_type="discovered",
+                primary_source_type="tool_call",
+                modality=Modality.IMAGE.value,
+                mime_type="image/png",
+                source_tool_call_id=UUID(tool_call),
+                node_execution_id=UUID(node_execution) if node_execution else None,
+            )
+
+
 class ScreenshotPageArgs(BaseModel):
     url: str
 
@@ -499,9 +535,11 @@ async def screenshot_page(args: ScreenshotPageArgs) -> ScreenshotPageOutput:
             if not final_artifact_path.exists():
                 shutil.move(str(temp_png), str(final_artifact_path))
 
+            persisted_artifact_id = await _persist_screenshot_artifact(final_artifact_path)
+
             return ScreenshotPageOutput(
                 url=args.url,
-                artifact_id=art_id,
+                artifact_id=str(persisted_artifact_id or art_id),
                 artifact_handle=f"art_{digest[:16]}",
                 sha256_digest=digest,
                 file_size_bytes=len(data),
