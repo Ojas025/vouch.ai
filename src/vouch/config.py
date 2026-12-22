@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     minio_secret_access_key: str = Field(default="", alias="MINIO_SECRET_ACCESS_KEY")
     minio_bucket_name: str = Field(default="vouch-artifacts", alias="MINIO_BUCKET_NAME")
     minio_endpoint_url: str = Field(default="http://localhost:9000", alias="MINIO_ENDPOINT_URL")
+    artifact_min_text_chars: int = Field(default=80, alias="VOUCH_ARTIFACT_MIN_TEXT_CHARS")
+    vlm_model: str = Field(default="", alias="VOUCH_VLM_MODEL")
+    vlm_base_url: str = Field(default="", alias="VOUCH_VLM_BASE_URL")
+    vlm_api_key_env: str = Field(default="not-required", alias="VOUCH_VLM_API_KEY_ENV")
 
     # LLM provider
     llm_model: str = Field(default="minicpm", alias="VOUCH_LLM_MODEL")

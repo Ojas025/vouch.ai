@@ -27,6 +27,7 @@ class WebAttachment(BaseModel):
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "image/jpeg",
         "image/png",
+        "application/vnd.android.package-archive",
     ]
     file_size_bytes: int = Field(gt=0, le=25 * 1024 * 1024)
     sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
