@@ -58,6 +58,7 @@ class Submission(Base):
 
     channel: Mapped[str]
     provider_account_id: Mapped[str] = mapped_column(String, nullable=False)
+    recipient_id: Mapped[str | None] = mapped_column(String, nullable=True)
     provider_event_id: Mapped[str] = mapped_column(String, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(
@@ -343,6 +344,12 @@ class Artifacts(Base):
     mime_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="stored")
+
+    failure_reason: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
     storage_uri: Mapped[str] = mapped_column(Text, nullable=False)
 

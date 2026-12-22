@@ -59,7 +59,7 @@ async def send_whatsapp_response(sender_number: str, msg: str):
 async def send_response_message(session_factory: async_sessionmaker[AsyncSession], submission_id: UUID, msg: str, channel: Channel):
     """Respond to the user with the result of the investigation."""
 
-    # Retrieve provider_account_id
+    # Retrieve recipient_id
     async with session_factory() as session:
         async with session.begin():
             submission = await session.get(Submission, submission_id)
@@ -71,13 +71,16 @@ async def send_response_message(session_factory: async_sessionmaker[AsyncSession
             if submission.status == "responded":
                 return
 
-            provider_account_id = submission.provider_account_id
+            recipient_id = submission.recipient_id
+
+            if channel != Channel.WEB and not recipient_id:
+                raise ValueError(f"Submission {submission_id} has no response recipient")
 
     match channel:
         case Channel.TELEGRAM:
-            await send_telegram_response(provider_account_id, msg)
+            await send_telegram_response(recipient_id, msg)
         case Channel.WHATSAPP:
-            await send_whatsapp_response(provider_account_id, msg)
+            await send_whatsapp_response(recipient_id, msg)
         case Channel.WEB:
             # web results are polled by the client; nothing to deliver
             pass

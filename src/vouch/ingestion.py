@@ -30,6 +30,7 @@ class AttachmentMetadata(BaseModel):
     artifact_id: str | None = None
     download_metadata: MediaDownloadMetadata | None = None
     file_path: Path | None = None
+    storage_uri: str | None = None
 
 class IncomingMessage(BaseModel):
     submission_id: str

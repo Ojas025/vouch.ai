@@ -1,4 +1,5 @@
 from pathlib import Path
+import tempfile
 
 from fastapi import FastAPI, Request, HTTPException
 from contextlib import asynccontextmanager
@@ -13,6 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from vouch.api.ingestion import IngestionResult, WebhookIngestionService
 from vouch.api.models import TelegramWebhookRequest, WebInvestigationRequest, WhatsAppWebhookRequest
+from vouch.artifacts import AcquiredArtifact, ArtifactValidationError, persist_acquired_artifact, validate_acquired_artifact
 from vouch.bootstrap.obscura import ensure_obscura
 from vouch.config import settings
 from vouch.db.models import Investigations, Submission
@@ -24,6 +26,7 @@ from vouch.metrics import record_counter, record_duration
 from vouch.security import verify_telegram_token, verify_whatsapp_signature
 from vouch.queue.stream import EventStream
 from vouch.utils import uuid7
+from vouch.preprocessing.models import Modality
 
 load_dotenv()
 
@@ -130,15 +133,20 @@ async def whatsapp_webhook(request: Request):
 
     provider_event_id = messages[0].id
     sender_number = messages[0].from_
+    metadata = payload.entry[0].changes[0].value.metadata
+    provider_account_id = metadata.phone_number_id if metadata else None
+    if not provider_account_id:
+        raise HTTPException(status_code=400)
 
     try:
         # persist to postgresql
         ingestion_result: IngestionResult = await ingestion_service.ingest(
             "whatsapp",
-            sender_number,
+            provider_account_id,
             provider_event_id,
             raw_payload,
             payload_digest,
+            sender_number,
         )
 
     except Exception:
@@ -176,20 +184,24 @@ async def telegram_webhook(request: Request):
     if "message" not in raw_payload:
         return {"ok": True, "ignored": True}
 
-    if payload.message is None or payload.message.from_ is None:
+    if payload.message is None:
         return {"ok": True, "ignored": True}
 
     provider_event_id = str(payload.update_id)
-    sender_id = str(payload.message.from_.id)
+    provider_account_id = settings.telegram_account_id
+    if not provider_account_id:
+        raise HTTPException(status_code=500, detail="Telegram account identity is not configured")
+    recipient_id = str(payload.message.chat.id)
 
     try:
         # Transactional Outbox
         ingestion_result: IngestionResult = await ingestion_service.ingest(
             "telegram",
-            sender_id,
+            provider_account_id,
             provider_event_id,
             raw_payload,
             payload_digest,
+            recipient_id,
         )
 
     except Exception:
@@ -207,33 +219,110 @@ async def telegram_webhook(request: Request):
     }
 
 @app.post("/v1/investigate", status_code=202)
-async def investigate(request: WebInvestigationRequest):
+async def investigate(request: Request):
     logger.info("Investigation request received", extra={"event": "investigation.requested", "component": "api", "channel": "web"})
 
-    payload = request.model_dump()
-
-    payload_digest = hashlib.sha256(
-        json.dumps(payload, sort_keys=True).encode("utf-8")
-    ).hexdigest()
-
+    temporary_paths: list[Path] = []
     try:
-        ingestion_result: IngestionResult = await ingestion_service.ingest(
-            "web",
-            "0",
-            request.event_id,
-            payload,
-            payload_digest,
-        )
+        try:
+            if request.headers.get("content-type", "").startswith("multipart/form-data"):
+                form = await request.form()
+                event_id = str(form.get("event_id", "")).strip()
+                message = str(form.get("message", ""))
+                uploads = [value for value in form.getlist("attachments") if hasattr(value, "read")]
+                if not event_id or not message or len(uploads) > 5:
+                    raise HTTPException(status_code=422)
 
-    except Exception as e:
-        logger.error("Investigation request ingestion failed", extra={"event": "investigation.ingestion_failed", "component": "api", "error_category": type(e).__name__, "outcome": "failure"}, exc_info=True)
-        raise HTTPException(status_code=500, detail="Internal Server Error")
+                attachments = []
+                for upload in uploads:
+                    file_name = Path(upload.filename or "").name
+                    mime_type = upload.content_type or ""
+                    if not file_name or not mime_type:
+                        raise HTTPException(status_code=422)
 
-    return {
-        "ok": True,
-        "submission_id": ingestion_result.submission_id,
-        "is_duplicate": ingestion_result.is_duplicate,
-    }
+                    with tempfile.NamedTemporaryFile(prefix="vouch-upload-", delete=False) as temporary:
+                        temporary_path = Path(temporary.name)
+                        temporary_paths.append(temporary_path)
+                        while chunk := await upload.read(1024 * 1024):
+                            temporary.write(chunk)
+
+                    try:
+                        acquired = validate_acquired_artifact(
+                            AcquiredArtifact(
+                                path=temporary_path,
+                                file_name=file_name,
+                                mime_type=mime_type,
+                                source="web",
+                            )
+                        )
+                        persisted = await persist_acquired_artifact(
+                            SessionLocal,
+                            acquired,
+                            Modality.APK.value if mime_type == "application/vnd.android.package-archive" else (Modality.IMAGE.value if mime_type.startswith("image/") else Modality.DOCUMENT.value),
+                        )
+                    except ArtifactValidationError as error:
+                        raise HTTPException(status_code=422, detail=str(error)) from error
+
+                    attachments.append(
+                        {
+                            "file_name": file_name,
+                            "mime_type": mime_type,
+                            "file_size_bytes": persisted.file_size_bytes,
+                            "sha256": persisted.sha256_digest,
+                            "blob_ref": persisted.storage_uri,
+                            "artifact_id": str(persisted.artifact_id),
+                            "file_id": str(persisted.artifact_id),
+                            "status": "downloaded",
+                        }
+                    )
+
+                request_payload = WebInvestigationRequest.model_validate(
+                    {
+                        "event_id": event_id,
+                        "message": message,
+                        "attachments": [
+                            {
+                                key: attachment[key]
+                                for key in ("file_name", "mime_type", "file_size_bytes", "sha256")
+                            }
+                            for attachment in attachments
+                        ],
+                    }
+                )
+                payload = request_payload.model_dump()
+                payload["attachments"] = attachments
+            else:
+                payload = WebInvestigationRequest.model_validate(await request.json()).model_dump()
+        except HTTPException:
+            raise
+        except (json.JSONDecodeError, UnicodeDecodeError, ValidationError, TypeError):
+            raise HTTPException(status_code=422)
+
+        payload_digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+
+        try:
+            ingestion_result: IngestionResult = await ingestion_service.ingest(
+                "web",
+                "0",
+                payload["event_id"],
+                payload,
+                payload_digest,
+                None,
+            )
+        except Exception as error:
+            logger.error("Investigation request ingestion failed", extra={"event": "investigation.ingestion_failed", "component": "api", "error_category": type(error).__name__, "outcome": "failure"}, exc_info=True)
+            raise HTTPException(status_code=500, detail="Internal Server Error") from error
+
+        return {
+            "ok": True,
+            "submission_id": ingestion_result.submission_id,
+            "is_duplicate": ingestion_result.is_duplicate,
+        }
+    finally:
+        for path in temporary_paths:
+            path.unlink(missing_ok=True)
 
 
 @app.get("/v1/investigations/{submission_id}")

@@ -5,12 +5,13 @@ import asyncio
 
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
+from sqlalchemy import update
 from vouch.agents.models import InvestigationState, SynthesisOutput
 from vouch.context import WorkerContext
-from vouch.ingestion import Channel
-from vouch.docling import parse_attachments
+from vouch.db.models import Artifacts
+from vouch.docling import parse_attachments_with_fallback
 from vouch.downloader import download_media
-from vouch.ingestion import IncomingMessage
+from vouch.ingestion import Channel, IncomingMessage
 from vouch.investigation import ExecutionOutcome, InvestigationOutput
 from vouch.logger import get_logger
 from vouch.metrics import record_counter, record_duration
@@ -152,10 +153,27 @@ async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, 
     # - download media
     await download_media(ctx.session_factory, msg, canonical_msg)
 
-    attachment_text = parse_attachments([
+    processable_media = [
         media for media in msg.media
         if media.file_path is not None and media.kind in {Modality.DOCUMENT, Modality.IMAGE}
-    ])
+    ]
+    attachment_results = await parse_attachments_with_fallback(processable_media)
+    attachment_text = "\n".join(result.text for result in attachment_results if result.text)
+
+    async with ctx.session_factory() as session:
+        async with session.begin():
+            for media, result in zip(processable_media, attachment_results, strict=True):
+                if media.artifact_id is None:
+                    continue
+                await session.execute(
+                    update(Artifacts)
+                    .where(Artifacts.artifact_id == UUID(media.artifact_id))
+                    .values(status=result.status, failure_reason=result.error)
+                )
+
+    for media in processable_media:
+        if media.file_path is not None:
+            media.file_path.unlink(missing_ok=True)
 
     # - llm-based extraction
     extraction_text = "\n".join(filter(None, [canonical_msg.text_forms.format_stripped_text, attachment_text]))

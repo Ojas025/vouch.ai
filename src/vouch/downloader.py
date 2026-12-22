@@ -1,68 +1,25 @@
-import asyncio
 import base64
 import hashlib
 import hmac
 from pathlib import Path
 import httpx
+from urllib.parse import urlparse
 
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from vouch.config import settings
-from vouch.db.models import Artifacts
+from vouch.artifacts import AcquiredArtifact, persist_acquired_artifact
 from vouch.ingestion import Channel, IncomingMessage, MediaDownloadMetadata
 from vouch.logger import get_logger
 from vouch.metrics import record_counter
-from vouch.minio_client import upload_file
+from vouch.minio_client import download_file
 from vouch.preprocessing.models import CanonicalMessage, Modality
-from vouch.utils import delete_from_path, retry, uuid7
+from vouch.utils import delete_from_path, retry
 
 logger = get_logger(__name__)
 
 MEDIA_SAVE_DIR = Path(__file__).parent / "downloads"
 MEDIA_SAVE_DIR.mkdir(parents=True, exist_ok=True)
 MAX_MEDIA_SIZE_BYTES = 25 * 1024 * 1024
-
-def _file_digest(file_path: Path) -> str:
-    """Digest is computed from the stored bytes because provider-reported hashes may be absent."""
-    hasher = hashlib.sha256()
-    with file_path.open("rb") as f:
-        for chunk in iter(lambda: f.read(8192), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
-
-async def persist_media_metadata(session_factory: async_sessionmaker[AsyncSession], submission_id: str, media, minio_url: str, modality: str):
-    """Persist downloaded media as a content-addressed artifact row."""
-    if media.file_path is None or minio_url is None:
-        logger.info(
-            "media metadata skipped",
-            extra={"event": "media.metadata_skipped", "component": "downloader", "file_id": media.file_id, "reason": "missing_path_or_storage"},
-        )
-        return
-
-    digest = await asyncio.to_thread(_file_digest, media.file_path)
-
-    async with session_factory() as session:
-        async with session.begin():
-
-            stmt = (
-                insert(Artifacts)
-                .values(
-                    artifact_id=uuid7(),
-                    sha256_digest=digest,
-                    storage_uri=minio_url,
-                    modality=modality,
-                    mime_type=media.mime_type or None,
-                    file_size_bytes=media.file_size_bytes,
-                )
-                .on_conflict_do_nothing(index_elements=["sha256_digest"])
-            )
-
-            await session.execute(stmt)
-            media.sha256 = digest
-            logger.info(
-                "media metadata persisted",
-                extra={"event": "media.metadata_persisted", "component": "downloader", "file_id": media.file_id, "minio_url": minio_url},
-            )
 
 @retry(max_attempts=3)
 async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
@@ -211,8 +168,19 @@ async def download_media(session_factory: async_sessionmaker[AsyncSession], msg:
 
     if msg.channel == Channel.WEB:
         for media in msg.media:
-            if media.file_path is None:
+            if not media.blob_ref or not media.artifact_id:
                 media.status = "failed"
+                continue
+
+            object_name = urlparse(media.blob_ref).path.lstrip("/")
+            file_path = MEDIA_SAVE_DIR / f"web-{media.artifact_id}-{Path(media.file_name).name}"
+            await download_file(object_name, file_path)
+            if not file_path.is_file():
+                media.status = "failed"
+                continue
+
+            media.file_path = file_path
+            media.status = "downloaded"
         return
 
     try:
@@ -257,14 +225,26 @@ async def download_media(session_factory: async_sessionmaker[AsyncSession], msg:
             media.status = "downloaded"
             media.file_path = MEDIA_SAVE_DIR / file_name
 
-            # Upload to MinIO
-            minio_url = await upload_file(media.file_path)
             media.sha256 = metadata.sha256
             media.mime_type = metadata.mime_type
             media.file_size_bytes = metadata.file_size
 
+            # Upload to MinIO
             # Persist metadata to DB
-            await persist_media_metadata(session_factory, msg.submission_id, media, minio_url, modality.value)
+            persisted = await persist_acquired_artifact(
+                session_factory,
+                AcquiredArtifact(
+                    path=media.file_path,
+                    file_name=original_name,
+                    mime_type=media.mime_type,
+                    source=msg.channel.value,
+                    provider_sha256=metadata.sha256,
+                ),
+                modality.value,
+            )
+            media.sha256 = persisted.sha256_digest
+            media.blob_ref = persisted.storage_uri
+            media.artifact_id = str(persisted.artifact_id)
 
 
     except Exception as e:

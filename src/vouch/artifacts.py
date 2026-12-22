@@ -1,14 +1,146 @@
 import asyncio
+import base64
 import hashlib
+import hmac
 from pathlib import Path
 from uuid import UUID
+from dataclasses import dataclass
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.dialects.postgresql import insert
 
 from vouch.db.models import Artifacts, Entities, EntityAcquisitions
 from vouch.minio_client import upload_file
 from vouch.utils import uuid7
+
+
+MAX_ARTIFACT_SIZE_BYTES = 25 * 1024 * 1024
+
+
+class ArtifactValidationError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class AcquiredArtifact:
+    path: Path
+    file_name: str
+    mime_type: str
+    source: str = "unknown"
+    provider_sha256: str | None = None
+
+    @property
+    def file_size_bytes(self) -> int:
+        return self.path.stat().st_size
+
+
+@dataclass(frozen=True)
+class PersistedArtifact:
+    artifact_id: UUID
+    sha256_digest: str
+    storage_uri: str
+    file_size_bytes: int
+
+
+def validate_acquired_artifact(artifact: AcquiredArtifact) -> AcquiredArtifact:
+    if not artifact.path.is_file():
+        raise ArtifactValidationError("artifact file is missing")
+
+    if artifact.file_size_bytes <= 0 or artifact.file_size_bytes > MAX_ARTIFACT_SIZE_BYTES:
+        raise ArtifactValidationError("artifact size is outside the allowed limit")
+
+    if "/" in artifact.file_name or "\\" in artifact.file_name or "\x00" in artifact.file_name:
+        raise ArtifactValidationError("artifact filename is invalid")
+
+    with artifact.path.open("rb") as file:
+        signature = file.read(8)
+
+    signatures = {
+        "application/pdf": signature.startswith(b"%PDF-"),
+        "image/png": signature.startswith(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg": signature.startswith(b"\xff\xd8\xff"),
+        "application/vnd.android.package-archive": signature.startswith(b"PK\x03\x04"),
+    }
+    if not signatures.get(artifact.mime_type, False):
+        raise ArtifactValidationError("artifact MIME type does not match its content")
+
+    if artifact.provider_sha256:
+        digest = _file_digest(artifact.path)
+        encoded_digest = base64.b64encode(bytes.fromhex(digest)).decode("ascii")
+        if not (
+            hmac.compare_digest(digest, artifact.provider_sha256.lower())
+            or hmac.compare_digest(encoded_digest, artifact.provider_sha256)
+        ):
+            raise ArtifactValidationError("artifact digest does not match its source digest")
+
+    return artifact
+
+
+async def persist_acquired_artifact(
+    session_factory: async_sessionmaker[AsyncSession],
+    artifact: AcquiredArtifact,
+    modality: str,
+) -> PersistedArtifact:
+    """Persist acquired media as a content-addressed artifact row."""
+    validate_acquired_artifact(artifact)
+    digest = await asyncio.to_thread(_file_digest, artifact.path)
+
+    async with session_factory() as session:
+        existing = await session.scalar(
+            select(Artifacts).where(Artifacts.sha256_digest == digest)
+        )
+        if existing is not None:
+            return PersistedArtifact(
+                existing.artifact_id,
+                existing.sha256_digest,
+                existing.storage_uri,
+                existing.file_size_bytes,
+            )
+
+    storage_uri = await upload_file(artifact.path)
+
+    async with session_factory() as session:
+        async with session.begin():
+            stmt = (
+                insert(Artifacts)
+                .values(
+                    artifact_id=uuid7(),
+                    sha256_digest=digest,
+                    storage_uri=storage_uri,
+                    modality=modality,
+                    mime_type=artifact.mime_type,
+                    file_size_bytes=artifact.file_size_bytes,
+                    file_name=artifact.file_name,
+                    status="stored",
+                )
+                .on_conflict_do_nothing(index_elements=["sha256_digest"])
+                .returning(Artifacts)
+            )
+            persisted = (await session.execute(stmt)).scalar_one_or_none()
+
+            if persisted is None:
+                persisted = await session.scalar(
+                    select(Artifacts).where(Artifacts.sha256_digest == digest)
+                )
+                if persisted is None:
+                    raise RuntimeError("artifact persistence race lost without canonical row")
+
+    return PersistedArtifact(
+        persisted.artifact_id,
+        persisted.sha256_digest,
+        persisted.storage_uri,
+        persisted.file_size_bytes,
+    )
+
+
+def _file_digest(file_path: Path) -> str:
+    """Digest is computed from the stored bytes because provider-reported hashes may be absent."""
+    hasher = hashlib.sha256()
+    with file_path.open("rb") as file:
+        for chunk in iter(lambda: file.read(8192), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 async def persist_artifact(

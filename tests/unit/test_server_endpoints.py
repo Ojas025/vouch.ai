@@ -61,7 +61,9 @@ WEB_REQUEST = {
 }
 
 SUBMISSION_ID = "sub_test_001"
-ACCOUNT_ID = "0"
+WHATSAPP_ACCOUNT_ID = "15550001111"
+TELEGRAM_ACCOUNT_ID = "test-telegram-account"
+WEB_ACCOUNT_ID = "0"
 
 
 def _ingestion_result(*, is_duplicate: bool = False) -> SimpleNamespace:
@@ -170,6 +172,12 @@ def _post_raw(
             header_name: header_value,
         },
     )
+
+
+@pytest.fixture(autouse=True)
+def provider_account_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(api.settings, "whatsapp_phone_number_id", WHATSAPP_ACCOUNT_ID)
+    monkeypatch.setattr(api.settings, "telegram_account_id", TELEGRAM_ACCOUNT_ID)
 
 
 @pytest.fixture
@@ -284,10 +292,11 @@ def test_whatsapp_accepts_valid_meta_message_and_dispatches_raw_body_digest(
 
     ingestion_mock.assert_awaited_once_with(
         "whatsapp",
-        ACCOUNT_ID,
+        WHATSAPP_ACCOUNT_ID,
         "wamid.contract-001",
         payload,
         hashlib.sha256(body).hexdigest(),
+        "15550002222",
     )
 
 
@@ -455,10 +464,11 @@ def test_telegram_accepts_valid_update_and_dispatches_raw_body_digest(
     )
     ingestion_mock.assert_awaited_once_with(
         "telegram",
-        ACCOUNT_ID,
+        TELEGRAM_ACCOUNT_ID,
         "731",
         payload,
         hashlib.sha256(body).hexdigest(),
+        "12345",
     )
 
 
@@ -569,12 +579,13 @@ def test_web_endpoint_dispatches_valid_request_with_canonical_payload_digest(
     kwargs = ingestion_mock.await_args.kwargs
 
     assert kwargs == {}
-    assert args[0:3] == ("web", ACCOUNT_ID, WEB_REQUEST["event_id"])
+    assert args[0:3] == ("web", WEB_ACCOUNT_ID, WEB_REQUEST["event_id"])
     assert args[3]["event_id"] == WEB_REQUEST["event_id"]
     assert args[3]["message"] == WEB_REQUEST["message"]
     assert args[4] == hashlib.sha256(
         json.dumps(args[3], sort_keys=True).encode("utf-8")
     ).hexdigest()
+    assert args[5] is None
 
 
 def test_web_endpoint_rejects_missing_event_id_before_ingestion(
@@ -738,10 +749,11 @@ def test_property_whatsapp_message_ids_and_exact_raw_body_digest(
     assert response.status_code == 202
     ingestion.assert_awaited_once_with(
         "whatsapp",
-        ACCOUNT_ID,
+        WHATSAPP_ACCOUNT_ID,
         message_id,
         payload,
         hashlib.sha256(body).hexdigest(),
+        "15550002222",
     )
 
 
@@ -772,10 +784,11 @@ def test_property_telegram_update_ids_are_forwarded_as_decimal_strings(
     assert response.status_code == 202
     ingestion.assert_awaited_once_with(
         "telegram",
-        ACCOUNT_ID,
+        TELEGRAM_ACCOUNT_ID,
         str(update_id),
         payload,
         hashlib.sha256(body).hexdigest(),
+        "12345",
     )
 
 
@@ -802,12 +815,13 @@ def test_property_web_request_is_forwarded_and_digest_matches_normalized_payload
 
     assert response.status_code == 202
     args = ingestion.await_args.args
-    assert args[0:3] == ("web", ACCOUNT_ID, event_id)
+    assert args[0:3] == ("web", WEB_ACCOUNT_ID, event_id)
     assert args[3]["event_id"] == event_id
     assert args[3]["message"] == message
     assert args[4] == hashlib.sha256(
         json.dumps(args[3], sort_keys=True).encode("utf-8")
     ).hexdigest()
+    assert args[5] is None
 
 
 @settings(max_examples=30, deadline=None)

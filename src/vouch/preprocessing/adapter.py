@@ -203,13 +203,15 @@ def _adapt_web(raw_payload: dict[str, Any], submission_id: str, investigation_id
     """
     attachments = [
         AttachmentMetadata(
-            kind=Modality.IMAGE if att.get("mime_type", "").startswith("image/") else Modality.DOCUMENT,
-            file_id="",
+            kind=Modality.APK if att.get("mime_type") == "application/vnd.android.package-archive" else (Modality.IMAGE if att.get("mime_type", "").startswith("image/") else Modality.DOCUMENT),
+            file_id=att.get("file_id", att.get("artifact_id", "")),
             file_name=att.get("file_name", ""),
             mime_type=att.get("mime_type", ""),
             file_size_bytes=att.get("file_size_bytes", 0),
             sha256=att.get("sha256"),
-            status='pending'
+            blob_ref=att.get("blob_ref"),
+            artifact_id=att.get("artifact_id"),
+            status=att.get("status", "pending"),
         )
         for att in raw_payload.get("attachments", [])
     ]
