@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     whatsapp_access_token: str = ""
     meta_graph_api_version: str = ""
     telegram_bot_token: str = ""
+    telegram_account_id: str = Field(default="", alias="VOUCH_TELEGRAM_ACCOUNT_ID")
     whatsapp_secret: str = ""
     telegram_webhook_secret: str = ""
 

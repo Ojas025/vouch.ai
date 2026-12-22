@@ -58,6 +58,7 @@ class Submission(Base):
 
     channel: Mapped[str]
     provider_account_id: Mapped[str] = mapped_column(String, nullable=False)
+    recipient_id: Mapped[str | None] = mapped_column(String, nullable=True)
     provider_event_id: Mapped[str] = mapped_column(String, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(

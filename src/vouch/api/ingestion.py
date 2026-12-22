@@ -32,7 +32,15 @@ class WebhookIngestionService:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
         self.session_factory = session_factory
 
-    async def ingest(self, channel: str, provider_account_id: str, provider_event_id, payload: dict, payload_digest: str) -> IngestionResult:
+    async def ingest(
+        self,
+        channel: str,
+        provider_account_id: str,
+        provider_event_id,
+        payload: dict,
+        payload_digest: str,
+        recipient_id: str | None = None,
+    ) -> IngestionResult:
         """
             Transactional Outbox
             - Insert into Submission and OutboxEvent
@@ -45,6 +53,7 @@ class WebhookIngestionService:
                     insert(Submission).values(
                         channel=channel,
                         provider_account_id=provider_account_id,
+                        recipient_id=recipient_id,
                         provider_event_id=provider_event_id,
                         payload=encode_submission_payload(payload),
                         sha256_digest=payload_digest,

@@ -321,30 +321,32 @@ def extract_links_from_markdown(content: str, base_url: str) -> list[ExtractedLi
         return target[:MAX_URL_LENGTH]
 
     # 1. Parse markdown links: [anchor text](url)
-    for match in MARKDOWN_LINK_PATTERN.finditer(content):
+    if "]" in content:
+        for match in MARKDOWN_LINK_PATTERN.finditer(content):
 
-        if len(extracted) >= MAX_EXTRACTED_LINKS:
-            break
+            if len(extracted) >= MAX_EXTRACTED_LINKS:
+                break
 
-        text = match.group(1).strip()[:200]
-        clean = _normalize(match.group(2))
+            text = match.group(1).strip()[:200]
+            clean = _normalize(match.group(2))
 
-        if clean and clean not in seen_urls:
-            seen_urls.add(clean)
+            if clean and clean not in seen_urls:
+                seen_urls.add(clean)
 
-            extracted.append(ExtractedLink(
-                url=clean,
-                text=text or None,
-                derived_from=base_url,
-                trust=TrustLevel.UNTRUSTED_ARTIFACT,
-                provenance=Provenance(
-                    producer_type="SERVICE",
-                    producer_id="obscura",
-                    tool_name="extract_page_content",
-                    tool_version="1.0",
-                    observed_at=datetime.now(timezone.utc),
+                extracted.append(ExtractedLink(
+                    url=clean,
+                    text=text or None,
+                    derived_from=base_url,
+                    trust=TrustLevel.UNTRUSTED_ARTIFACT,
+                    provenance=Provenance(
+                        producer_type="SERVICE",
+                        producer_id="obscura",
+                        tool_name="extract_page_content",
+                        tool_version="1.0",
+                        observed_at=datetime.now(timezone.utc),
+                    )
                 )
-            ))
+                )
 
     # 2. Parse any raw unlinked URLs
     for match in RAW_URL_REGEX.finditer(content):
@@ -389,7 +391,12 @@ async def extract_page_content(args: ExtractPageContentArgs) -> ExtractPageConte
         )
 
         if rc != 0:
-            logger.warning("Obscura content extraction failed", extra={"event": "web.content_extraction_failed", "component": "tools.web", "return_code": rc, "error_category": "obscura", "outcome": "failure"})
+            logger.warning(
+                "Obscura content extraction failed (rc=%s): %s",
+                rc,
+                stderr[:500],
+                extra={"event": "web.content_extraction_failed", "component": "tools.web", "return_code": rc, "error_category": "obscura", "outcome": "failure"},
+            )
             return ExtractPageContentOutput(url=args.url, error=f"obscura_failed_{rc}")
 
         # Post-execution validation on final landing URL
@@ -421,7 +428,7 @@ async def extract_page_content(args: ExtractPageContentArgs) -> ExtractPageConte
     except TimeoutError:
         return ExtractPageContentOutput(url=args.url, error="timeout")
     except Exception as e:
-        logger.exception("Page content extraction failed", extra={"event": "web.content_extraction_error", "component": "tools.web", "error_category": type(e).__name__, "outcome": "failure"})
+        logger.exception("extract_page_content error", extra={"event": "web.content_extraction_error", "component": "tools.web", "error_category": type(e).__name__, "outcome": "failure"})
         return ExtractPageContentOutput(url=args.url, error=type(e).__name__)
 
 # =================================== SCREENSHOT PAGE ==============================================
@@ -510,7 +517,12 @@ async def screenshot_page(args: ScreenshotPageArgs) -> ScreenshotPageOutput:
             )
 
             if rc != 0 or not temp_png.exists():
-                logger.warning("Obscura screenshot failed", extra={"event": "web.screenshot_failed", "component": "tools.web", "return_code": rc, "error_category": "obscura", "outcome": "failure"})
+                logger.warning(
+                    "Obscura screenshot failed (rc=%s): %s",
+                    rc,
+                    stderr[:500],
+                    extra={"event": "web.screenshot_failed", "component": "tools.web", "return_code": rc, "error_category": "obscura", "outcome": "failure"},
+                )
                 return ScreenshotPageOutput(url=args.url, error=f"obscura_failed_{rc}")
 
             # Re-check policy on final redirect destination
@@ -559,7 +571,7 @@ async def screenshot_page(args: ScreenshotPageArgs) -> ScreenshotPageOutput:
         except TimeoutError:
             return ScreenshotPageOutput(url=args.url, error="timeout")
         except Exception as e:
-            logger.exception("Page screenshot failed", extra={"event": "web.screenshot_error", "component": "tools.web", "error_category": type(e).__name__, "outcome": "failure"})
+            logger.exception("screenshot_page error", extra={"event": "web.screenshot_error", "component": "tools.web", "error_category": type(e).__name__, "outcome": "failure"})
             return ScreenshotPageOutput(url=args.url, error=type(e).__name__)
 
 # =================================== WEB SEARCH ==============================================
@@ -632,7 +644,7 @@ async def web_search(args: WebSearchArgs) -> WebSearchOutput:
         )
 
     except UsageLimitExceededError as e:
-        logger.warning("Tavily usage limit reached", extra={"event": "search.rate_limited", "component": "tools.web", "error_category": type(e).__name__, "outcome": "rate_limited"})
+        logger.warning("tavily usage limit reached: %s", type(e).__name__, extra={"event": "search.rate_limited", "component": "tools.web", "error_category": type(e).__name__, "outcome": "rate_limited"})
         return failure(WebSearchError.USAGE_LIMIT_EXCEEDED)
 
     except (InvalidAPIKeyError, MissingAPIKeyError) as e:
@@ -652,7 +664,7 @@ async def web_search(args: WebSearchArgs) -> WebSearchOutput:
         return failure(WebSearchError.NETWORK_ERROR)
 
     except httpx.HTTPStatusError as e:
-        logger.error("Tavily HTTP failure", extra={"event": "search.http_error", "component": "tools.web", "status_code": e.response.status_code, "outcome": "failure"})
+        logger.error("tavily HTTP failure: status=%s", e.response.status_code, extra={"event": "search.http_error", "component": "tools.web", "status_code": e.response.status_code, "outcome": "failure"})
         return failure(WebSearchError.HTTP_ERROR)
 
     except Exception as e:

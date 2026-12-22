@@ -133,15 +133,20 @@ async def whatsapp_webhook(request: Request):
 
     provider_event_id = messages[0].id
     sender_number = messages[0].from_
+    metadata = payload.entry[0].changes[0].value.metadata
+    provider_account_id = metadata.phone_number_id if metadata else None
+    if not provider_account_id:
+        raise HTTPException(status_code=400)
 
     try:
         # persist to postgresql
         ingestion_result: IngestionResult = await ingestion_service.ingest(
             "whatsapp",
-            sender_number,
+            provider_account_id,
             provider_event_id,
             raw_payload,
             payload_digest,
+            sender_number,
         )
 
     except Exception:
@@ -179,20 +184,24 @@ async def telegram_webhook(request: Request):
     if "message" not in raw_payload:
         return {"ok": True, "ignored": True}
 
-    if payload.message is None or payload.message.from_ is None:
+    if payload.message is None:
         return {"ok": True, "ignored": True}
 
     provider_event_id = str(payload.update_id)
-    sender_id = str(payload.message.from_.id)
+    provider_account_id = settings.telegram_account_id
+    if not provider_account_id:
+        raise HTTPException(status_code=500, detail="Telegram account identity is not configured")
+    recipient_id = str(payload.message.chat.id)
 
     try:
         # Transactional Outbox
         ingestion_result: IngestionResult = await ingestion_service.ingest(
             "telegram",
-            sender_id,
+            provider_account_id,
             provider_event_id,
             raw_payload,
             payload_digest,
+            recipient_id,
         )
 
     except Exception:
@@ -215,74 +224,79 @@ async def investigate(request: Request):
 
     temporary_paths: list[Path] = []
     try:
-        if request.headers.get("content-type", "").startswith("multipart/form-data"):
-            form = await request.form()
-            event_id = str(form.get("event_id", "")).strip()
-            message = str(form.get("message", ""))
-            uploads = [value for value in form.getlist("attachments") if hasattr(value, "read")]
-            if not event_id or not message or len(uploads) > 5:
-                raise HTTPException(status_code=422)
-
-            attachments = []
-            for upload in uploads:
-                file_name = Path(upload.filename or "").name
-                mime_type = upload.content_type or ""
-                if not file_name or not mime_type:
+        try:
+            if request.headers.get("content-type", "").startswith("multipart/form-data"):
+                form = await request.form()
+                event_id = str(form.get("event_id", "")).strip()
+                message = str(form.get("message", ""))
+                uploads = [value for value in form.getlist("attachments") if hasattr(value, "read")]
+                if not event_id or not message or len(uploads) > 5:
                     raise HTTPException(status_code=422)
 
-                with tempfile.NamedTemporaryFile(prefix="vouch-upload-", delete=False) as temporary:
-                    temporary_path = Path(temporary.name)
-                    temporary_paths.append(temporary_path)
-                    while chunk := await upload.read(1024 * 1024):
-                        temporary.write(chunk)
+                attachments = []
+                for upload in uploads:
+                    file_name = Path(upload.filename or "").name
+                    mime_type = upload.content_type or ""
+                    if not file_name or not mime_type:
+                        raise HTTPException(status_code=422)
 
-                try:
-                    acquired = validate_acquired_artifact(
-                        AcquiredArtifact(
-                            path=temporary_path,
-                            file_name=file_name,
-                            mime_type=mime_type,
-                            source="web",
+                    with tempfile.NamedTemporaryFile(prefix="vouch-upload-", delete=False) as temporary:
+                        temporary_path = Path(temporary.name)
+                        temporary_paths.append(temporary_path)
+                        while chunk := await upload.read(1024 * 1024):
+                            temporary.write(chunk)
+
+                    try:
+                        acquired = validate_acquired_artifact(
+                            AcquiredArtifact(
+                                path=temporary_path,
+                                file_name=file_name,
+                                mime_type=mime_type,
+                                source="web",
+                            )
                         )
-                    )
-                    persisted = await persist_acquired_artifact(
-                        SessionLocal,
-                        acquired,
-                        Modality.APK.value if mime_type == "application/vnd.android.package-archive" else (Modality.IMAGE.value if mime_type.startswith("image/") else Modality.DOCUMENT.value),
-                    )
-                except ArtifactValidationError as error:
-                    raise HTTPException(status_code=422, detail=str(error)) from error
+                        persisted = await persist_acquired_artifact(
+                            SessionLocal,
+                            acquired,
+                            Modality.APK.value if mime_type == "application/vnd.android.package-archive" else (Modality.IMAGE.value if mime_type.startswith("image/") else Modality.DOCUMENT.value),
+                        )
+                    except ArtifactValidationError as error:
+                        raise HTTPException(status_code=422, detail=str(error)) from error
 
-                attachments.append(
+                    attachments.append(
+                        {
+                            "file_name": file_name,
+                            "mime_type": mime_type,
+                            "file_size_bytes": persisted.file_size_bytes,
+                            "sha256": persisted.sha256_digest,
+                            "blob_ref": persisted.storage_uri,
+                            "artifact_id": str(persisted.artifact_id),
+                            "file_id": str(persisted.artifact_id),
+                            "status": "downloaded",
+                        }
+                    )
+
+                request_payload = WebInvestigationRequest.model_validate(
                     {
-                        "file_name": file_name,
-                        "mime_type": mime_type,
-                        "file_size_bytes": persisted.file_size_bytes,
-                        "sha256": persisted.sha256_digest,
-                        "blob_ref": persisted.storage_uri,
-                        "artifact_id": str(persisted.artifact_id),
-                        "file_id": str(persisted.artifact_id),
-                        "status": "downloaded",
+                        "event_id": event_id,
+                        "message": message,
+                        "attachments": [
+                            {
+                                key: attachment[key]
+                                for key in ("file_name", "mime_type", "file_size_bytes", "sha256")
+                            }
+                            for attachment in attachments
+                        ],
                     }
                 )
-
-            request_payload = WebInvestigationRequest.model_validate(
-                {
-                    "event_id": event_id,
-                    "message": message,
-                    "attachments": [
-                        {
-                            key: attachment[key]
-                            for key in ("file_name", "mime_type", "file_size_bytes", "sha256")
-                        }
-                        for attachment in attachments
-                    ],
-                }
-            )
-            payload = request_payload.model_dump()
-            payload["attachments"] = attachments
-        else:
-            payload = WebInvestigationRequest.model_validate(await request.json()).model_dump()
+                payload = request_payload.model_dump()
+                payload["attachments"] = attachments
+            else:
+                payload = WebInvestigationRequest.model_validate(await request.json()).model_dump()
+        except HTTPException:
+            raise
+        except (json.JSONDecodeError, UnicodeDecodeError, ValidationError, TypeError):
+            raise HTTPException(status_code=422)
 
         payload_digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True).encode("utf-8")
@@ -295,6 +309,7 @@ async def investigate(request: Request):
                 payload["event_id"],
                 payload,
                 payload_digest,
+                None,
             )
         except Exception as error:
             logger.error("Investigation request ingestion failed", extra={"event": "investigation.ingestion_failed", "component": "api", "error_category": type(error).__name__, "outcome": "failure"}, exc_info=True)
