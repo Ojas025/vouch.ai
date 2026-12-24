@@ -1,13 +1,9 @@
 name: vouch
 
-# App containers read the repo .env and then override the localhost URLs it
-# holds with the in-network service names used here.
 x-app-env: &app-env
   POSTGRES_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-mypassword}@database:5432/vouch
   REDIS_URL: redis://redis:6379/0
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
-  # Forced to HTTP: the FastAPI instrumentation refuses to auto-configure over
-  # gRPC, so the .env value of grpc would abort application startup.
   OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
   PYROSCOPE_SERVER_ADDRESS: http://pyroscope:4040
   VOUCH_LOG_DIR: /app/logs
@@ -17,11 +13,7 @@ x-app-build: &app-build
   dockerfile: docker/Dockerfile
   target: runtime
 
-# Declared first so it is started before anything that reads the schema.
 services:
-  # One-shot schema migration. Nothing declares a dependency on it: podman-compose
-  # cannot depend on a container that has already exited, and the api does not
-  # touch the schema until a webhook arrives.
   migrate:
     build: *app-build
     image: vouch-app:runtime
@@ -31,7 +23,6 @@ services:
     command: ["alembic", "upgrade", "head"]
     restart: "no"
     healthcheck:
-      # Inherited from the image and would probe the api port that never opens.
       disable: true
     depends_on:
       database:
@@ -54,12 +45,10 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      # The collector image is built FROM scratch: no shell, so no healthcheck.
       otel-collector:
         condition: service_started
     restart: unless-stopped
 
-  # Consumes events:stream. Left unnamed so `--scale worker=N` works.
   worker:
     build: *app-build
     image: vouch-app:runtime
@@ -77,8 +66,6 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  # Drains the transactional outbox into events:stream. Retries until migrate
-  # has created the outbox table, then runs continuously.
   relay:
     build: *app-build
     image: vouch-app:runtime
@@ -96,6 +83,22 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  notifier:
+    build: *app-build
+    image: vouch-app:runtime
+    env_file: ../.env
+    environment:
+      <<: *app-env
+      OTEL_SERVICE_NAME: vouch-notifier
+    command: ["python", "-m", "vouch.notifier"]
+    healthcheck:
+      disable: true
+    depends_on:
+      database:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
 
   minio:
     image: quay.io/minio/aistor/minio:latest

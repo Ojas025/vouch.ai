@@ -28,7 +28,9 @@ class Settings(BaseSettings):
     minio_secret_access_key: str = Field(default="", alias="MINIO_SECRET_ACCESS_KEY")
     minio_bucket_name: str = Field(default="vouch-artifacts", alias="MINIO_BUCKET_NAME")
     minio_endpoint_url: str = Field(default="http://localhost:9000", alias="MINIO_ENDPOINT_URL")
+
     artifact_min_text_chars: int = Field(default=80, alias="VOUCH_ARTIFACT_MIN_TEXT_CHARS")
+
     vlm_model: str = Field(default="", alias="VOUCH_VLM_MODEL")
     vlm_base_url: str = Field(default="", alias="VOUCH_VLM_BASE_URL")
     vlm_api_key_env: str = Field(default="not-required", alias="VOUCH_VLM_API_KEY_ENV")
@@ -41,6 +43,9 @@ class Settings(BaseSettings):
     # Job queue
     job_queue_stream_key: str = "vouch:jobs"
     job_queue_group_name: str = "vouch-workers"
+
+    notifications_stream_key: str = "vouch:notifications"
+    notifications_group_name: str = "notifiers"
 
     # Worker
     worker_count: int = Field(default=4, alias="VOUCH_WORKER_COUNT")

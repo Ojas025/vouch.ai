@@ -3,7 +3,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel, Field
-from vouch.ingestion import AttachmentMetadata
+from redis.asyncio.client import Redis
+from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
+from vouch.events import publish_sse_event
+from vouch.ingestion import AttachmentMetadata, Channel
 from vouch.config import settings
 from vouch.logger import get_logger
 
@@ -53,6 +56,11 @@ def parse_attachments(attachments: list[AttachmentMetadata]):
 
 async def parse_attachments_with_fallback(
     attachments: list[AttachmentMetadata],
+    redis: Redis | None = None,
+    submission_id: str | None = None,
+    investigation_id: str | None = None,
+    channel: Channel | None = None,
+    recipient_id: str | None = None,
 ) -> list[AttachmentExtraction]:
     converter = DocumentConverter()
     extracted: list[AttachmentExtraction] = []
@@ -61,6 +69,23 @@ async def parse_attachments_with_fallback(
         if attachment.file_path is None:
             extracted.append(AttachmentExtraction("", "failed", error="attachment path missing"))
             continue
+
+        file_label = attachment.file_name or "attachment"
+        if redis is not None and submission_id is not None and channel is not None:
+            await publish_sse_event(
+                redis,
+                submission_id,
+                channel,
+                SSEEventEnvelope(
+                    submission_id=submission_id,
+                    investigation_id=investigation_id,
+                    event_type=SSEEventType.ARTIFACT_PROGRESS,
+                    stage=InvestigationStage.ARTIFACTS,
+                    message=f"Reading {file_label}…",
+                    details={"artifact_id": attachment.artifact_id, "status": "parsing", "used_vlm": False},
+                    recipient=recipient_id,
+                ),
+            )
 
         try:
             result = converter.convert(attachment.file_path)
@@ -75,16 +100,61 @@ async def parse_attachments_with_fallback(
                 },
             )
             extracted.append(AttachmentExtraction("", "failed", error=type(error).__name__))
+            if redis is not None and submission_id is not None and channel is not None:
+                await publish_sse_event(
+                    redis,
+                    submission_id,
+                    channel,
+                    SSEEventEnvelope(
+                        submission_id=submission_id,
+                        investigation_id=investigation_id,
+                        event_type=SSEEventType.ARTIFACT_PROGRESS,
+                        stage=InvestigationStage.ARTIFACTS,
+                        message=f"Couldn't read {file_label}.",
+                        details={"artifact_id": attachment.artifact_id, "status": "failed", "used_vlm": False},
+                        recipient=recipient_id,
+                    ),
+                )
             continue
 
         if (
             attachment.mime_type in {"application/pdf", "image/png", "image/jpeg"}
             and len(text.strip()) < settings.artifact_min_text_chars
         ):
+            if redis is not None and submission_id is not None and channel is not None:
+                await publish_sse_event(
+                    redis,
+                    submission_id,
+                    channel,
+                    SSEEventEnvelope(
+                        submission_id=submission_id,
+                        investigation_id=investigation_id,
+                        event_type=SSEEventType.ARTIFACT_PROGRESS,
+                        stage=InvestigationStage.ARTIFACTS,
+                        message=f"Taking a closer visual look at {file_label}…",
+                        details={"artifact_id": attachment.artifact_id, "status": "parsing", "used_vlm": True},
+                        recipient=recipient_id,
+                    ),
+                )
             try:
                 fallback = await _extract_with_vlm(attachment)
                 if fallback.strip():
                     extracted.append(AttachmentExtraction(fallback, "processed", used_vlm=True))
+                    if redis is not None and submission_id is not None and channel is not None:
+                        await publish_sse_event(
+                            redis,
+                            submission_id,
+                            channel,
+                            SSEEventEnvelope(
+                                submission_id=submission_id,
+                                investigation_id=investigation_id,
+                                event_type=SSEEventType.ARTIFACT_PROGRESS,
+                                stage=InvestigationStage.ARTIFACTS,
+                                message=f"Finished reading {file_label}.",
+                                details={"artifact_id": attachment.artifact_id, "status": "processed", "used_vlm": True},
+                                recipient=recipient_id,
+                            ),
+                        )
                     continue
             except Exception as error:
                 logger.warning(
@@ -102,6 +172,21 @@ async def parse_attachments_with_fallback(
             continue
 
         extracted.append(AttachmentExtraction(text, "processed"))
+        if redis is not None and submission_id is not None and channel is not None:
+            await publish_sse_event(
+                redis,
+                submission_id,
+                channel,
+                SSEEventEnvelope(
+                    submission_id=submission_id,
+                    investigation_id=investigation_id,
+                    event_type=SSEEventType.ARTIFACT_PROGRESS,
+                    stage=InvestigationStage.ARTIFACTS,
+                    message=f"Finished reading {file_label}.",
+                    details={"artifact_id": attachment.artifact_id, "status": "processed", "used_vlm": False},
+                    recipient=recipient_id,
+                ),
+            )
 
     return extracted
 

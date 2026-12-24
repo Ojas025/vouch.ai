@@ -58,3 +58,21 @@
   - Payload is a self-contained, free-text description of the finding.
   - Remains immutable once committed to the ledger.
   - Subsequent evidence may support, contradict, complement or supersede existing evidence without modifying it.
+
+## Server-Sent-Events
+- Three valid approaches for sending events to the respective clients:
+	1. **Best-effort event delivery:**
+		- Workers push events directly to redis stream `events:<submission_id>`
+		- If redis is down, events are lost
+		- Clients can recover the current investigation status, but not the historical timeline
+
+	2. **Durable event log with transactional outbox:**
+		- Persist events to Postgres
+		- Relay publishes events asynchronously to redis stream `events:<submission_id>`
+		- Entire timeline can be reconstructed from Postgres, but requires additional storage and complexity
+
+	3. **Different durability guarantee based on event criticality:**
+		- Critical events are persisted to Postgres and relayed to redis stream
+		- Non-critical events are pushed directly to redis stream
+- Since these are only required for improving perceived responsiveness, best-effort delivery is reasonable.
+- This leads to graceful degradation - even if secondary capability is unavailable, the primary capability of investigation is unaffected. Accepting information loss in exchange for lower complexity, reduced Postgres writes and independent failure handling.

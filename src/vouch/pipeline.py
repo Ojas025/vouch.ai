@@ -7,10 +7,12 @@ from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import update
 from vouch.agents.models import InvestigationState, SynthesisOutput
+from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
 from vouch.context import WorkerContext
 from vouch.db.models import Artifacts
 from vouch.docling import parse_attachments_with_fallback
 from vouch.downloader import download_media
+from vouch.events import publish_sse_event
 from vouch.ingestion import Channel, IncomingMessage
 from vouch.investigation import ExecutionOutcome, InvestigationOutput
 from vouch.logger import get_logger
@@ -26,7 +28,7 @@ logger = get_logger(__name__)
 
 
 @retry(max_attempts=3)
-async def investigate(submission_id: UUID, investigation_id: UUID, graph: CompiledStateGraph, msg: CanonicalMessage) -> SynthesisOutput | None:
+async def investigate(submission_id: UUID, investigation_id: UUID, graph: CompiledStateGraph, msg: CanonicalMessage, recipient_id: str | None = None) -> SynthesisOutput | None:
     snapshot = await graph.aget_state({
         "configurable": {
             "thread_id": str(investigation_id)
@@ -56,6 +58,7 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
         state = {
             "investigation_id": investigation_id,
             "submission_id": submission_id,
+            "recipient_id": recipient_id,
             "task_plan": None,
             "orchestrator_node_execution_id": None,
             "hypotheses": [],
@@ -122,7 +125,7 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
             decision="inconclusive",
         )
 
-async def run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any) -> InvestigationOutput:
+async def run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any, recipient_id: str | None = None) -> InvestigationOutput:
     started = perf_counter()
 
     with bind_correlation(
@@ -132,7 +135,7 @@ async def run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, s
     ):
         try:
             with span(SPAN_INVESTIGATION_FANOUT, {"vouch.investigation.id": str(investigation_id)}):
-                result = await _run(ctx, graph, channel, submission_id, investigation_id, payload)
+                result = await _run(ctx, graph, channel, submission_id, investigation_id, payload, recipient_id=recipient_id)
             record_counter("vouch.investigations", "Investigations processed", attributes={"outcome": "completed"})
             return result
         except Exception:
@@ -143,7 +146,7 @@ async def run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, s
 
 
 
-async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any) -> InvestigationOutput:
+async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any, recipient_id: str | None = None) -> InvestigationOutput:
     # adapt to IncomingMessage
     msg: IncomingMessage = adapt(channel, str(submission_id), str(investigation_id), payload)
 
@@ -151,13 +154,20 @@ async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, 
     canonical_msg: CanonicalMessage = preprocess(msg)
 
     # - download media
-    await download_media(ctx.session_factory, msg, canonical_msg)
+    await download_media(ctx.session_factory, msg, canonical_msg, redis=ctx.redis, recipient_id=recipient_id)
 
     processable_media = [
         media for media in msg.media
         if media.file_path is not None and media.kind in {Modality.DOCUMENT, Modality.IMAGE}
     ]
-    attachment_results = await parse_attachments_with_fallback(processable_media)
+    attachment_results = await parse_attachments_with_fallback(
+        processable_media,
+        redis=ctx.redis,
+        submission_id=str(submission_id),
+        investigation_id=str(investigation_id),
+        channel=channel,
+        recipient_id=recipient_id,
+    )
     attachment_text = "\n".join(result.text for result in attachment_results if result.text)
 
     async with ctx.session_factory() as session:
@@ -180,11 +190,32 @@ async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, 
     if extraction_text:
         await extract_entities_using_llm(extraction_text, canonical_msg)
 
+    entity_counts: dict[str, int] = {}
+    for entity in canonical_msg.entities:
+        key = entity.type.value
+        entity_counts[key] = entity_counts.get(key, 0) + 1
+    if entity_counts or processable_media:
+        summary = ", ".join(f"{count} {kind}" for kind, count in sorted(entity_counts.items()))
+        await publish_sse_event(
+            ctx.redis,
+            str(submission_id),
+            channel,
+            SSEEventEnvelope(
+                submission_id=str(submission_id),
+                investigation_id=str(investigation_id),
+                event_type=SSEEventType.PROCESSING,
+                stage=InvestigationStage.EXTRACTED,
+                message=f"Spotted {summary} to review." if summary else f"Prepared {len(processable_media)} file(s) to review.",
+                details={"entity_counts": entity_counts, "attachment_count": len(processable_media)},
+                recipient=recipient_id,
+            ),
+        )
+
     try:
         # agentic reasoning
         # parallel fan-out
         # fan-in: single ledger writer
-        result = await investigate(submission_id, investigation_id, graph, canonical_msg)
+        result = await investigate(submission_id, investigation_id, graph, canonical_msg, recipient_id=recipient_id)
 
         if result is None:
             # Fetch investigation result from the database if already completed

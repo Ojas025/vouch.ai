@@ -5,9 +5,12 @@ from pathlib import Path
 import httpx
 from urllib.parse import urlparse
 
+from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
 from vouch.config import settings
 from vouch.artifacts import AcquiredArtifact, persist_acquired_artifact
+from vouch.events import publish_sse_event
 from vouch.ingestion import Channel, IncomingMessage, MediaDownloadMetadata
 from vouch.logger import get_logger
 from vouch.metrics import record_counter
@@ -158,7 +161,13 @@ async def request_media_download(channel: Channel, media_id: str) -> MediaDownlo
 
     return await _request_whatsapp_media_download(media_id)
 
-async def download_media(session_factory: async_sessionmaker[AsyncSession], msg: IncomingMessage, canonical_msg: CanonicalMessage):
+async def download_media(
+    session_factory: async_sessionmaker[AsyncSession],
+    msg: IncomingMessage,
+    canonical_msg: CanonicalMessage,
+    redis: Redis | None = None,
+    recipient_id: str | None = None,
+):
     """Asynchronously download attachments based on the modalities present within the forwared message."""
 
     # APK
@@ -177,10 +186,40 @@ async def download_media(session_factory: async_sessionmaker[AsyncSession], msg:
             await download_file(object_name, file_path)
             if not file_path.is_file():
                 media.status = "failed"
+                if redis is not None:
+                    await publish_sse_event(
+                        redis,
+                        msg.submission_id,
+                        msg.channel,
+                        SSEEventEnvelope(
+                            submission_id=msg.submission_id,
+                            investigation_id=msg.investigation_id,
+                            event_type=SSEEventType.ARTIFACT_PROGRESS,
+                            stage=InvestigationStage.ARTIFACTS,
+                            message=f"Couldn't fetch {media.file_name or 'attachment'}.",
+                            details={"artifact_id": media.artifact_id, "status": "failed"},
+                            recipient=recipient_id,
+                        ),
+                    )
                 continue
 
             media.file_path = file_path
             media.status = "downloaded"
+            if redis is not None:
+                await publish_sse_event(
+                    redis,
+                    msg.submission_id,
+                    msg.channel,
+                    SSEEventEnvelope(
+                        submission_id=msg.submission_id,
+                        investigation_id=msg.investigation_id,
+                        event_type=SSEEventType.ARTIFACT_PROGRESS,
+                        stage=InvestigationStage.ARTIFACTS,
+                        message=f"Fetched {media.file_name or 'attachment'}.",
+                        details={"artifact_id": media.artifact_id, "status": "downloaded"},
+                        recipient=recipient_id,
+                    ),
+                )
         return
 
     try:
@@ -220,6 +259,21 @@ async def download_media(session_factory: async_sessionmaker[AsyncSession], msg:
                     "failed to download file",
                     extra={"event": "media.download_failed", "component": "downloader", "reason_code": "integrity_or_network"},
                 )
+                if redis is not None:
+                    await publish_sse_event(
+                        redis,
+                        msg.submission_id,
+                        msg.channel,
+                        SSEEventEnvelope(
+                            submission_id=msg.submission_id,
+                            investigation_id=msg.investigation_id,
+                            event_type=SSEEventType.ARTIFACT_PROGRESS,
+                            stage=InvestigationStage.ARTIFACTS,
+                            message=f"Couldn't download {original_name}.",
+                            details={"status": "failed"},
+                            recipient=recipient_id,
+                        ),
+                    )
                 continue
 
             media.status = "downloaded"
@@ -245,6 +299,21 @@ async def download_media(session_factory: async_sessionmaker[AsyncSession], msg:
             media.sha256 = persisted.sha256_digest
             media.blob_ref = persisted.storage_uri
             media.artifact_id = str(persisted.artifact_id)
+            if redis is not None:
+                await publish_sse_event(
+                    redis,
+                    msg.submission_id,
+                    msg.channel,
+                    SSEEventEnvelope(
+                        submission_id=msg.submission_id,
+                        investigation_id=msg.investigation_id,
+                        event_type=SSEEventType.ARTIFACT_PROGRESS,
+                        stage=InvestigationStage.ARTIFACTS,
+                        message=f"Fetched {original_name}.",
+                        details={"artifact_id": media.artifact_id, "status": "downloaded"},
+                        recipient=recipient_id,
+                    ),
+                )
 
 
     except Exception as e:

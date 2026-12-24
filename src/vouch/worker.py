@@ -16,10 +16,12 @@ from dotenv import load_dotenv
 
 from vouch import pipeline
 from vouch.api.ingestion import decode_submission_payload
+from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
 from vouch.agents.agents import build_graph
 from vouch.config import settings
 from vouch.context import WorkerContext, init_worker_context
 from vouch.db.models import Investigations, Submission
+from vouch.events import publish_sse_event
 from vouch.ingestion import Channel
 from vouch.investigation import ExecutionOutcome, InvestigationOutput, InvalidLease, complete_investigation, handle_failure
 from vouch.lease import LeaseKeeper
@@ -158,12 +160,13 @@ class Worker:
                         if result is None:
                             raise RuntimeError("Completed investigation has no response result")
 
-                        await send_response_message(
-                            self.ctx.session_factory,
-                            result.submission_id,
-                            result.synthesis.response,
-                            result.channel,
-                        )
+                        if event["channel"] != Channel.WEB.value:
+                            await send_response_message(
+                                self.ctx.session_factory,
+                                result.submission_id,
+                                result.synthesis.response,
+                                self.ctx.adapters[event["channel"]],
+                            )
 
                         # acknowledge completion
                         logger.info("Job completed", extra={"event": "job.completed", "component": "worker", "job_id": message_id, "outcome": "completed"})
@@ -177,12 +180,13 @@ class Worker:
                         continue
 
                     case ExecutionOutcome.DEAD:
-                        await send_response_message(
-                            self.ctx.session_factory,
-                            UUID(str(event["submission_id"])),
-                            "There was an error processing your submission\nApologies for the inconvenience. Please contact support.",
-                            Channel(event["channel"]),
-                        )
+                        if event["channel"] != Channel.WEB.value:
+                            await send_response_message(
+                                self.ctx.session_factory,
+                                UUID(str(event["submission_id"])),
+                                "There was an error processing your submission\nApologies for the inconvenience. Please contact support.",
+                                self.ctx.adapters[event["channel"]],
+                            )
 
                         # dead-letter -> acknowledge
                         logger.warning("Job exhausted retries", extra={"event": "job.dead", "component": "worker", "job_id": message_id, "outcome": "dead"})
@@ -314,6 +318,28 @@ class Worker:
 
                     keeper.start()
 
+                    recipient_id = event.get("recipient_id")
+                    channel = Channel(event["channel"])
+                    attempt_no = investigation.attempts + 1
+
+                    await publish_sse_event(
+                        self.ctx.redis,
+                        str(investigation.submission_id),
+                        channel,
+                        SSEEventEnvelope(
+                            submission_id=str(investigation.submission_id),
+                            investigation_id=str(investigation.investigation_id),
+                            event_type=SSEEventType.PROCESSING,
+                            stage=InvestigationStage.RETRYING if attempt_no > 1 else InvestigationStage.STARTED,
+                            message="Trying again after a hiccup." if attempt_no > 1 else "Starting your check.",
+                            details={
+                                "attempt": attempt_no,
+                                "max_attempts": investigation.max_attempts,
+                            },
+                            recipient=recipient_id,
+                        ),
+                    )
+
                     processing = None
                     wait_for_loss = None
 
@@ -321,10 +347,11 @@ class Worker:
                         processing = asyncio.create_task(pipeline.run(
                             ctx=self.ctx,
                             graph=self.graph,
-                            channel=event["channel"],
+                            channel=channel,
                             submission_id=investigation.submission_id,
                             investigation_id=investigation.investigation_id,
                             payload=investigation.payload,
+                            recipient_id=recipient_id,
                         ))
 
                         wait_for_loss = asyncio.create_task(keeper.wait_for_loss())
@@ -353,6 +380,27 @@ class Worker:
                         except Exception as e:
                             logger.exception("Pipeline execution failed")
                             outcome = await handle_failure(str(e), keeper.lease, 10.0, self.ctx.session_factory)
+                            is_dead = outcome == ExecutionOutcome.DEAD
+                            await publish_sse_event(
+                                self.ctx.redis,
+                                str(investigation.submission_id),
+                                channel,
+                                SSEEventEnvelope(
+                                    submission_id=str(investigation.submission_id),
+                                    investigation_id=str(investigation.investigation_id),
+                                    event_type=SSEEventType.FAILED,
+                                    stage=InvestigationStage.FAILED if is_dead else InvestigationStage.RETRYING,
+                                    message="We couldn't finish checking this submission." if is_dead else "Hit a snag — retrying.",
+                                    details={
+                                        "outcome": outcome.value,
+                                        "terminal": is_dead,
+                                        "attempt": attempt_no,
+                                        "max_attempts": investigation.max_attempts,
+                                        "error_type": type(e).__name__,
+                                    },
+                                    recipient=recipient_id,
+                                ),
+                            )
 
                         else:
                             if not isinstance(self.graph.checkpointer, AsyncPostgresSaver):
@@ -361,6 +409,21 @@ class Worker:
                             outcome = await complete_investigation(result, keeper.lease, self.ctx.session_factory)
 
                             await self.graph.checkpointer.adelete_thread(str(investigation.investigation_id))
+
+                            await publish_sse_event(
+                                self.ctx.redis,
+                                str(investigation.submission_id),
+                                channel,
+                                SSEEventEnvelope(
+                                    submission_id=str(investigation.submission_id),
+                                    investigation_id=str(investigation.investigation_id),
+                                    event_type=SSEEventType.COMPLETED,
+                                    stage=InvestigationStage.COMPLETED,
+                                    message=result.synthesis.response,
+                                    details={"decision": result.synthesis.decision},
+                                    recipient=recipient_id,
+                                ),
+                            )
 
                         record_counter("vouch.jobs", "Jobs processed", attributes={"outcome": outcome.value})
                         record_duration("vouch.job.duration", "Job processing duration", (time.perf_counter() - started) * 1000)
@@ -445,6 +508,7 @@ async def main() -> None:
 
     finally:
         await close_entity_client()
+        await ctx.http_client.aclose()
         await ctx.stream.close()
 
 

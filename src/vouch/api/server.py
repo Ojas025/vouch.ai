@@ -1,7 +1,7 @@
 from pathlib import Path
 import tempfile
 
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import Depends, FastAPI, Request, HTTPException
 from contextlib import asynccontextmanager
 import json
 import hashlib
@@ -10,15 +10,19 @@ import asyncio
 import time
 from uuid import UUID
 
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
+from redis.asyncio.client import Redis
 from sqlalchemy import select
 from vouch.api.ingestion import IngestionResult, WebhookIngestionService
-from vouch.api.models import TelegramWebhookRequest, WebInvestigationRequest, WhatsAppWebhookRequest
+from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType, TelegramWebhookRequest, WebInvestigationRequest, WhatsAppWebhookRequest
 from vouch.artifacts import AcquiredArtifact, ArtifactValidationError, persist_acquired_artifact, validate_acquired_artifact
 from vouch.bootstrap.obscura import ensure_obscura
 from vouch.config import settings
 from vouch.db.models import Investigations, Submission
 from vouch.db.session import SessionLocal
+from vouch.events import publish_sse_event
+from vouch.ingestion import Channel
 from vouch.logger import get_logger, shutdown_logging
 from vouch.observability.bootstrap import initialize_observability
 from vouch.observability.context import bind_correlation
@@ -57,6 +61,7 @@ async def _obscura_binary() -> Path:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     initialize_observability()
+    app.state.redis = Redis.from_url(settings.redis_url, decode_responses=True)
     logger.info("API process started", extra={"event": "process.started", "component": "api"})
 
     await _obscura_binary()
@@ -64,10 +69,13 @@ async def lifespan(app: FastAPI):
 
     logger.info("API process stopping", extra={"event": "process.stopping", "component": "api"})
     await stream.close()
+    await app.state.redis.aclose()
     shutdown_logging()
 
 app = FastAPI(lifespan=lifespan)
 
+def get_redis() -> Redis:
+    return app.state.redis
 
 @app.middleware("http")
 async def observability_middleware(request: Request, call_next):
@@ -156,6 +164,22 @@ async def whatsapp_webhook(request: Request):
             detail="Internal Server Error",
         )
 
+    redis = getattr(request.app.state, "redis", None)
+    if redis is not None:
+        await publish_sse_event(
+            redis,
+            ingestion_result.submission_id,
+            Channel.WHATSAPP,
+            SSEEventEnvelope(
+                submission_id=ingestion_result.submission_id,
+                event_type=SSEEventType.ACCEPTED,
+                stage=InvestigationStage.RECEIVED,
+                message="We already have this request — pulling up its status." if ingestion_result.is_duplicate else "Got your request. Starting up.",
+                details={"is_duplicate": ingestion_result.is_duplicate},
+                recipient=sender_number,
+            ),
+        )
+
     return {
         "ok": True,
         "submission_id": ingestion_result.submission_id,
@@ -209,6 +233,22 @@ async def telegram_webhook(request: Request):
         raise HTTPException(
             status_code=500,
             detail="Internal Server Error",
+        )
+
+    redis = getattr(request.app.state, "redis", None)
+    if redis is not None:
+        await publish_sse_event(
+            redis,
+            ingestion_result.submission_id,
+            Channel.TELEGRAM,
+            SSEEventEnvelope(
+                submission_id=ingestion_result.submission_id,
+                event_type=SSEEventType.ACCEPTED,
+                stage=InvestigationStage.RECEIVED,
+                message="We already have this request — pulling up its status." if ingestion_result.is_duplicate else "Got your request. Starting up.",
+                details={"is_duplicate": ingestion_result.is_duplicate},
+                recipient=recipient_id,
+            ),
         )
 
     # Commit succeeded -> Submission + Event exists in Postgresql
@@ -315,6 +355,21 @@ async def investigate(request: Request):
             logger.error("Investigation request ingestion failed", extra={"event": "investigation.ingestion_failed", "component": "api", "error_category": type(error).__name__, "outcome": "failure"}, exc_info=True)
             raise HTTPException(status_code=500, detail="Internal Server Error") from error
 
+        redis = getattr(request.app.state, "redis", None)
+        if redis is not None:
+            await publish_sse_event(
+                redis,
+                ingestion_result.submission_id,
+                Channel.WEB,
+                SSEEventEnvelope(
+                    submission_id=ingestion_result.submission_id,
+                    event_type=SSEEventType.ACCEPTED,
+                    stage=InvestigationStage.RECEIVED,
+                    message="We already have this request — pulling up its status." if ingestion_result.is_duplicate else "Got your request. Starting up.",
+                    details={"is_duplicate": ingestion_result.is_duplicate},
+                ),
+            )
+
         return {
             "ok": True,
             "submission_id": ingestion_result.submission_id,
@@ -353,3 +408,114 @@ async def investigation_status(submission_id: UUID):
         "status": investigation.status,
         "result": investigation.result if investigation.status == "completed" else None,
     }
+
+@app.get("/v1/investigations/{submission_id}/events")
+async def investigation_events(submission_id: str, request: Request, redis: Redis = Depends(get_redis)):
+    """SSE endpoint to stream client-facing investigation events for a given submission ID."""
+
+    cursor = request.headers.get("Last-Event-ID", "0-0")
+    stream_key = f"vouch:events:{submission_id}"
+
+    async def generate():
+        nonlocal cursor
+
+        while not await request.is_disconnected():
+            result = await redis.xread(
+                streams={stream_key: cursor},
+                block=15000,
+                count=10,
+            )
+
+            if not isinstance(result, list):
+                raise TypeError("Unexpected XREAD response format")
+
+            if not result:
+                yield b": keep-alive\n\n"
+                continue
+
+            for _, entries in result:
+                for entry_id, event in entries:
+                    cursor = entry_id
+                    event_data = json.loads(event["data"])
+
+                    if event_data.get("message") is None:
+                        continue
+
+                    event_data.pop("details", None)
+                    is_terminal = event["terminal"] == "true"
+
+                    payload = json.dumps({
+                        "data": event_data,
+                        "terminal": is_terminal,
+                    })
+
+                    yield (
+                        f"id: {entry_id}\n"
+                        f"event: {event['type']}\n"
+                        f"data: {payload}\n\n"
+                    )
+
+                    if is_terminal:
+                        return
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/v1/dev/investigations/{submission_id}/events")
+async def dev_investigation_events(submission_id: str, request: Request, redis: Redis = Depends(get_redis)):
+    """SSE endpoint to stream full client and developer investigation events."""
+
+    cursor = request.headers.get("Last-Event-ID", "0-0")
+    stream_key = f"vouch:events:{submission_id}"
+
+    async def generate():
+        nonlocal cursor
+
+        while not await request.is_disconnected():
+            result = await redis.xread(
+                streams={stream_key: cursor},
+                block=15000,
+                count=10,
+            )
+
+            if not isinstance(result, list):
+                raise TypeError("Unexpected XREAD response format")
+
+            if not result:
+                yield b": keep-alive\n\n"
+                continue
+
+            for _, entries in result:
+                for entry_id, event in entries:
+                    cursor = entry_id
+                    is_terminal = event["terminal"] == "true"
+
+                    payload = json.dumps({
+                        "data": json.loads(event["data"]),
+                        "terminal": is_terminal,
+                    })
+
+                    yield (
+                        f"id: {entry_id}\n"
+                        f"event: {event['type']}\n"
+                        f"data: {payload}\n\n"
+                    )
+
+                    if is_terminal:
+                        return
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

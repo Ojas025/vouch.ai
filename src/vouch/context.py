@@ -1,11 +1,15 @@
 from dataclasses import dataclass
 
+import httpx
 from psycopg import AsyncConnection
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import AsyncConnectionPool
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from vouch.agents.registry import TOOL_DEFINITIONS
+from vouch.channels.adapter import ChannelAdapter
+from vouch.channels.telegram import TelegramAdapter
+from vouch.channels.whatsapp import WhatsAppAdapter
 from vouch.config import settings
 from vouch.db.session import SessionLocal
 from vouch.lease import LeaseManager
@@ -30,6 +34,14 @@ class WorkerContext:
     tool_gateway: ToolGateway
     rate_limiter: RateLimiter
     db_pool: AsyncConnectionPool[AsyncConnection[DictRow]]
+    adapters: dict[str, ChannelAdapter]
+    http_client: httpx.AsyncClient
+
+def create_channel_adapters(client: httpx.AsyncClient) -> dict[str, ChannelAdapter]:
+    return {
+        "whatsapp": WhatsAppAdapter(client),
+        "telegram": TelegramAdapter(client),
+    }
 
 async def init_worker_context() -> WorkerContext:
     redis = Redis.from_url(settings.redis_url, decode_responses=True)
@@ -46,7 +58,11 @@ async def init_worker_context() -> WorkerContext:
         budget_manager=budget_manager,
         rate_limiter=rate_limiter,
         session_factory=session_factory,
+        redis=redis,
     )
+
+    http_client = httpx.AsyncClient(timeout=20)
+    adapters = create_channel_adapters(http_client)
 
     # psycopg conninfo takes a bare postgres:// URI; settings.postgres_url
     # carries the SQLAlchemy driver suffix (postgresql+psycopg://).
@@ -79,5 +95,7 @@ async def init_worker_context() -> WorkerContext:
         stream=stream,
         redis=redis,
         rate_limiter=rate_limiter,
+        adapters=adapters,
+        http_client=http_client,
         db_pool=pool
     )

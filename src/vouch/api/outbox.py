@@ -5,9 +5,12 @@ from asyncio import sleep
 
 from sqlalchemy import select
 
+from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
 from vouch.config import settings
-from vouch.db.models import OutboxEvent
+from vouch.db.models import OutboxEvent, Submission
 from vouch.db.session import SessionLocal
+from vouch.events import publish_sse_event
+from vouch.ingestion import Channel
 from vouch.logger import get_logger
 from vouch.observability.bootstrap import initialize_observability
 from vouch.observability.context import bind_correlation
@@ -19,18 +22,20 @@ logger = get_logger(__name__)
 
 async def publish_outbox(session, stream: EventStream):
     result = await session.execute(
-        select(OutboxEvent)
+        select(OutboxEvent, Submission.recipient_id)
+        .join(Submission, OutboxEvent.submission_id == Submission.id)
         .where(OutboxEvent.status == "pending")
         .order_by(OutboxEvent.created_at)
         .limit(10)
-        .with_for_update(skip_locked=True)
+        .with_for_update(of=OutboxEvent, skip_locked=True)
     )
 
-    events = result.scalars().all()
-    for row in events:
+    events = result.all()
+    for row, recipient_id in events:
         event = {
             "submission_id": str(row.submission_id),
             "channel": row.channel,
+            "recipient_id": recipient_id,
         }
 
         carrier = getattr(row, "trace_context", None)
@@ -42,6 +47,19 @@ async def publish_outbox(session, stream: EventStream):
 
         row.status = "published"
         row.published_at = datetime.now(timezone.utc)
+
+        await publish_sse_event(
+            stream.client,
+            str(row.submission_id),
+            Channel(row.channel),
+            SSEEventEnvelope(
+                submission_id=str(row.submission_id),
+                event_type=SSEEventType.QUEUED,
+                stage=InvestigationStage.QUEUED,
+                message="In line to be checked.",
+                recipient=recipient_id,
+            ),
+        )
 
         with bind_correlation(
             submission_id=str(row.submission_id),

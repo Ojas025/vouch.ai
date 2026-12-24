@@ -145,6 +145,7 @@ class TaskPlan(BaseModel):
 class InvestigationState(TypedDict):
     investigation_id: UUID
     submission_id: UUID
+    recipient_id: str | None
     original_request: str
 
     orchestrator_node_execution_id: UUID | None

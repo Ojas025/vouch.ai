@@ -1,7 +1,9 @@
+from datetime import datetime, timezone
 from enum import Enum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from vouch.utils import uuid7
 
 NonEmptyString = Annotated[
     str,
@@ -104,3 +106,58 @@ class TelegramWebhookRequest(BaseModel):
 
     update_id: int = Field(gt=0)
     message: TelegramMessage | None = None
+
+# SSE Events
+
+class SSEEventType(str, Enum):
+    ACCEPTED = "accepted"
+    QUEUED = "queued"
+    PROCESSING = "processing"
+    ARTIFACT_PROGRESS = "artifact_progress"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+class InvestigationStage(str, Enum):
+    RECEIVED = "received"
+    QUEUED = "queued"
+    STARTED = "started"
+    ARTIFACTS = "artifacts"
+    EXTRACTED = "extracted"
+    PLANNING = "planning"
+    INVESTIGATING = "investigating"
+    EVIDENCE = "evidence"
+    HYPOTHESES = "hypotheses"
+    VERIFYING = "verifying"
+    SYNTHESIZING = "synthesizing"
+    RETRYING = "retrying"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+class SSEEventEnvelope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Identity
+    event_id: str = Field(default_factory=lambda: str(uuid7()))
+    submission_id: str
+    investigation_id: str | None = None
+    event_type: SSEEventType
+
+    # Timing
+    timestamp: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+
+    # Execution context
+    task_id: str | None = None
+    node_execution_id: str | None = None
+    node_name: str | None = None
+
+    # Client-facing information
+    stage: InvestigationStage | None = None
+    message: str | None = None
+
+    # Developer-facing information
+    details: dict[str, Any] = Field(default_factory=dict)
+
+    # Internal delivery metadata
+    recipient: str | None = Field(default=None, exclude=True)

@@ -12,9 +12,12 @@ from vouch.agents.middlewares.tool_call import ToolCallMiddleware
 from vouch.agents.models import AgentRole, EntityCandidate, EvidenceCandidateBatch, HypothesesOutput, InvestigationState, OrchestratorOutput, Status, Synthesis, SynthesisOutput, Task, TaskExecutionInput, TaskLimits, TaskPlan, VerifierOutput, WorkerResult
 from vouch.agents.registry import PROFILES, TOOLSETS
 from vouch.agents.utils import agent_node, load_prompt
+from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
 from vouch.context import WorkerContext
 from vouch.db.models import Artifacts, Entities, EntityAcquisitions, Submission, TaskRecords, ToolCalls
 from vouch.decision import DecisionRecord, DecisionStatus, Verdict
+from vouch.events import publish_sse_event
+from vouch.ingestion import Channel
 from vouch.ledger.models import Evidence, EvidenceDraft
 from vouch.logger import get_logger
 from vouch.observability.context import current_correlation
@@ -331,6 +334,22 @@ async def build_graph(ctx: WorkerContext):
         node_execution_id = UUID(current_correlation()["node_execution_id"])
 
         agent = agents[task.assigned_to]
+        await publish_sse_event(
+            ctx.redis,
+            str(state["submission_id"]),
+            Channel.WEB,
+            SSEEventEnvelope(
+                submission_id=str(state["submission_id"]),
+                investigation_id=str(state["investigation_id"]),
+                task_id=str(task.task_id),
+                node_execution_id=str(node_execution_id),
+                node_name=task.assigned_to.value,
+                event_type=SSEEventType.PROCESSING,
+                stage=InvestigationStage.INVESTIGATING,
+                message=None,
+                details={"agent": task.assigned_to.value, "status": "started"},
+            ),
+        )
 
         try:
             result = await asyncio.wait_for(
@@ -360,6 +379,22 @@ async def build_graph(ctx: WorkerContext):
                     "outcome": "timeout",
                 },
             )
+            await publish_sse_event(
+                ctx.redis,
+                str(state["submission_id"]),
+                Channel.WEB,
+                SSEEventEnvelope(
+                    submission_id=str(state["submission_id"]),
+                    investigation_id=str(state["investigation_id"]),
+                    task_id=str(task.task_id),
+                    node_execution_id=str(node_execution_id),
+                    node_name=task.assigned_to.value,
+                    event_type=SSEEventType.PROCESSING,
+                    stage=InvestigationStage.INVESTIGATING,
+                    message=None,
+                    details={"agent": task.assigned_to.value, "status": "timeout", "candidate_count": 0},
+                ),
+            )
             return {
                 "drafts": [],
                 "worker_results": [WorkerResult(
@@ -379,6 +414,22 @@ async def build_graph(ctx: WorkerContext):
             node_execution_id,
             batch,
             task,
+        )
+        await publish_sse_event(
+            ctx.redis,
+            str(state["submission_id"]),
+            Channel.WEB,
+            SSEEventEnvelope(
+                submission_id=str(state["submission_id"]),
+                investigation_id=str(state["investigation_id"]),
+                task_id=str(task.task_id),
+                node_execution_id=str(node_execution_id),
+                node_name=task.assigned_to.value,
+                event_type=SSEEventType.PROCESSING,
+                stage=InvestigationStage.INVESTIGATING,
+                message=None,
+                details={"agent": task.assigned_to.value, "status": "completed", "candidate_count": len(batch.candidates)},
+            ),
         )
 
         return {
@@ -405,6 +456,23 @@ async def build_graph(ctx: WorkerContext):
         except Exception as e:
             logger.exception("Ledger write failed", extra={"event": "ledger.write_failed", "component": "agents", "investigation_id": str(state["investigation_id"]), "error_category": type(e).__name__, "outcome": "failure"})
             raise
+
+        if accepted:
+            await publish_sse_event(
+                ctx.redis,
+                str(state["submission_id"]),
+                Channel.WEB,
+                SSEEventEnvelope(
+                    submission_id=str(state["submission_id"]),
+                    investigation_id=str(state["investigation_id"]),
+                    node_name="ledger_writer",
+                    event_type=SSEEventType.PROCESSING,
+                    stage=InvestigationStage.EVIDENCE,
+                    message=f"Added {len(accepted)} findings to the review.",
+                    details={"evidence_count": len(accepted)},
+                    recipient=state.get("recipient_id"),
+                ),
+            )
 
         return {
             "drafts": [],
@@ -434,6 +502,20 @@ async def build_graph(ctx: WorkerContext):
         )
 
         structured = HypothesesOutput.model_validate(result["structured_response"])
+        await publish_sse_event(
+            ctx.redis,
+            str(state["submission_id"]),
+            Channel.WEB,
+            SSEEventEnvelope(
+                submission_id=str(state["submission_id"]),
+                investigation_id=str(state["investigation_id"]),
+                node_name="hypotheses_agent",
+                event_type=SSEEventType.PROCESSING,
+                stage=InvestigationStage.HYPOTHESES,
+                message=None,
+                details={"hypothesis_count": len(structured.hypotheses)},
+            ),
+        )
 
         return {"hypotheses": structured.hypotheses}
 
@@ -459,6 +541,27 @@ async def build_graph(ctx: WorkerContext):
         )
 
         structured = VerifierOutput.model_validate(result["structured_response"])
+        verdict_counts = {"valid": 0, "invalid": 0, "inconclusive": 0}
+        for assessment in structured.verifier_assessments:
+            verdict_counts[assessment.status] = verdict_counts.get(assessment.status, 0) + 1
+        await publish_sse_event(
+            ctx.redis,
+            str(state["submission_id"]),
+            Channel.WEB,
+            SSEEventEnvelope(
+                submission_id=str(state["submission_id"]),
+                investigation_id=str(state["investigation_id"]),
+                node_name="verifier",
+                event_type=SSEEventType.PROCESSING,
+                stage=InvestigationStage.VERIFYING,
+                message=(
+                    f"Double-checking claims: {verdict_counts['valid']} supported, "
+                    f"{verdict_counts['inconclusive']} uncertain."
+                ),
+                details={"verdict_counts": verdict_counts},
+                recipient=state.get("recipient_id"),
+            ),
+        )
 
         return {
             "verdict": structured.verdict,
@@ -469,6 +572,20 @@ async def build_graph(ctx: WorkerContext):
 
     @agent_node(ctx, "synthesis")
     async def synthesis(state: InvestigationState):
+        await publish_sse_event(
+            ctx.redis,
+            str(state["submission_id"]),
+            Channel.WEB,
+            SSEEventEnvelope(
+                submission_id=str(state["submission_id"]),
+                investigation_id=str(state["investigation_id"]),
+                node_name="synthesis",
+                event_type=SSEEventType.PROCESSING,
+                stage=InvestigationStage.SYNTHESIZING,
+                message="Writing up your answer.",
+                recipient=state.get("recipient_id"),
+            ),
+        )
         if any(result.status == Status.FAILED for result in state["worker_results"]):
             structured = SynthesisOutput(
                 response="Investigation could not complete because one or more tasks timed out.",
@@ -576,6 +693,27 @@ async def build_graph(ctx: WorkerContext):
                                 limits=task.limits.model_dump(mode="json") if task.limits else None,
                             )
                         )
+
+        await publish_sse_event(
+            ctx.redis,
+            str(state["submission_id"]),
+            Channel.WEB,
+            SSEEventEnvelope(
+                submission_id=str(state["submission_id"]),
+                investigation_id=str(state["investigation_id"]),
+                node_execution_id=str(node_execution_id),
+                node_name="orchestrator",
+                event_type=SSEEventType.PROCESSING,
+                stage=InvestigationStage.PLANNING,
+                message="Deciding what needs a closer look." if tasks else None,
+                details={
+                    "task_count": len(tasks),
+                    "delegated_to": [task.assigned_to.value for task in tasks],
+                    "disposition": disposition,
+                },
+                recipient=state.get("recipient_id"),
+            ),
+        )
 
         return {
             "task_plan": TaskPlan(

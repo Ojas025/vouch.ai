@@ -4,16 +4,20 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
+from redis.asyncio.client import Redis
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql import func, update
 from vouch.agents.models import AgentProfile, AgentRole
 from vouch.agents.registry import PROFILES
+from vouch.api.models import SSEEventEnvelope, SSEEventType
 from vouch.db.models import InvestigationToolBudgets, Investigations, ToolCalls
+from vouch.events import publish_sse_event
+from vouch.ingestion import Channel
 from vouch.logger import get_logger
 from vouch.observability.audit import AuditEvent, auditor
-from vouch.observability.context import bind_correlation
+from vouch.observability.context import bind_correlation, current_correlation
 from vouch.observability.spans import (
     ATTR_ATTEMPT_NO,
     ATTR_TOOL_CALL_ID,
@@ -39,12 +43,13 @@ class ToolAdmissionResponse(BaseModel):
     status: str
 
 class ToolGateway:
-    def __init__(self, registry: ToolRegistry, budget_manager: BudgetManager, rate_limiter: RateLimiter, session_factory: async_sessionmaker[AsyncSession], max_output_chars: int = 10000):
+    def __init__(self, registry: ToolRegistry, budget_manager: BudgetManager, rate_limiter: RateLimiter, session_factory: async_sessionmaker[AsyncSession], max_output_chars: int = 10000, redis: Redis | None = None):
         self.max_output_chars = max_output_chars
         self.registry = registry
         self.rate_limiter = rate_limiter
         self.session_factory = session_factory
         self.budget_manager = budget_manager
+        self.redis = redis
 
         self._halted: dict[str, Any] = {}
 
@@ -354,6 +359,21 @@ class ToolGateway:
         )
 
         started = time.monotonic()
+        sub_id = current_correlation().get("submission_id")
+        if self.redis is not None and sub_id is not None:
+            await publish_sse_event(
+                self.redis,
+                sub_id,
+                Channel.WEB,
+                SSEEventEnvelope(
+                    submission_id=sub_id,
+                    investigation_id=investigation_id,
+                    task_id=req.task_id,
+                    event_type=SSEEventType.PROCESSING,
+                    message=None,
+                    details={"agent": req.agent_role, "tool_name": req.tool_name, "status": "started"},
+                ),
+            )
 
         try:
             # Execute tool handler
@@ -422,6 +442,20 @@ class ToolGateway:
 
         _emit(AuditEvent.TOOL_CALL_COMPLETED, dispatched=True, tool_side_effects=tool.side_effects, tool_version=tool.version, duration_ms=elapsed_ms)
         await self._update_tool_call_result(tool_call_id, result=validated, elapsed_ms=elapsed_ms)
+        if self.redis is not None and sub_id is not None:
+            await publish_sse_event(
+                self.redis,
+                sub_id,
+                Channel.WEB,
+                SSEEventEnvelope(
+                    submission_id=sub_id,
+                    investigation_id=investigation_id,
+                    task_id=req.task_id,
+                    event_type=SSEEventType.PROCESSING,
+                    message=None,
+                    details={"agent": req.agent_role, "tool_name": req.tool_name, "status": "completed", "duration_ms": round(elapsed_ms, 1)},
+                ),
+            )
 
         # Return ToolCallResponse
         return ToolCallResponse(result=validated, tool_call_id=tool_call_id, elapsed_ms=elapsed_ms)
