@@ -249,11 +249,16 @@ def adapt(channel: str, submission_id: str, investigation_id: str, payload: Any)
     the same keys).
     """
 
-    if channel == "whatsapp":
-        return _adapt_whatsapp(payload, submission_id, investigation_id)
-    elif channel == "telegram":
-        return _adapt_telegram(payload, submission_id, investigation_id)
-    elif channel == "web":
-        return _adapt_web(payload, submission_id, investigation_id)
-    else:
-        raise ValueError(f"unsupported channel: {channel}")
+    try:
+        if channel == "whatsapp":
+            return _adapt_whatsapp(payload, submission_id, investigation_id)
+        elif channel == "telegram":
+            return _adapt_telegram(payload, submission_id, investigation_id)
+        elif channel == "web":
+            return _adapt_web(payload, submission_id, investigation_id)
+        else:
+            raise ValueError(f"unsupported channel: {channel}")
+    except ValueError:
+        raise
+    except (KeyError, IndexError, TypeError) as exc:
+        raise ValueError(f"malformed {channel} payload") from exc

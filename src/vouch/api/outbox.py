@@ -48,18 +48,32 @@ async def publish_outbox(session, stream: EventStream):
         row.status = "published"
         row.published_at = datetime.now(timezone.utc)
 
-        await publish_sse_event(
-            stream.client,
-            str(row.submission_id),
-            Channel(row.channel),
-            SSEEventEnvelope(
-                submission_id=str(row.submission_id),
-                event_type=SSEEventType.QUEUED,
-                stage=InvestigationStage.QUEUED,
-                message="In line to be checked.",
-                recipient=recipient_id,
-            ),
-        )
+        try:
+            await publish_sse_event(
+                stream.client,
+                str(row.submission_id),
+                Channel(row.channel),
+                SSEEventEnvelope(
+                    submission_id=str(row.submission_id),
+                    event_type=SSEEventType.QUEUED,
+                    stage=InvestigationStage.QUEUED,
+                    message="In line to be checked.",
+                    recipient=recipient_id,
+                ),
+            )
+        except Exception as exc:
+            logger.warning(
+                "failed to publish queued SSE event for outbox row",
+                extra={
+                    "event": "outbox.sse_publish_failed",
+                    "component": "api.outbox",
+                    "job_id": str(row.id),
+                    "submission_id": str(row.submission_id),
+                    "channel": row.channel,
+                    "error_category": type(exc).__name__,
+                },
+                exc_info=True,
+            )
 
         with bind_correlation(
             submission_id=str(row.submission_id),

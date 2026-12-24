@@ -63,7 +63,7 @@ class LeaseManager:
                         .values(
                             status="processing",
                             lease_owner=owner_id,
-                            lease_expires_at=now + LEASE_TTL,
+                            lease_expires_at=now + self.ttl,
                             lease_renewed_at=now,
                             fencing_token=Investigations.fencing_token + 1,
                             attempts=Investigations.attempts + 1
@@ -109,7 +109,7 @@ class LeaseManager:
                                 Investigations.lease_expires_at > now
                             )
                         ).values(
-                            lease_expires_at=now + LEASE_TTL,
+                            lease_expires_at=now + self.ttl,
                             lease_renewed_at=now,
                         ).returning(Investigations.lease_expires_at, Investigations.fencing_token)
                     )
@@ -216,6 +216,7 @@ class LeaseKeeper:
                 raise
             except Exception:
                 self._lost_event.set()
+                return
 
             if renewed_lease is None:
                 self._lost_event.set()

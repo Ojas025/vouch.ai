@@ -11,8 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.dialects.postgresql import insert
 
 from vouch.db.models import Artifacts, Entities, EntityAcquisitions
-from vouch.minio_client import upload_file
+from vouch.logger import get_logger
+from vouch.minio_client import delete_file, upload_file
 from vouch.utils import uuid7
+
+logger = get_logger(__name__)
 
 
 MAX_ARTIFACT_SIZE_BYTES = 25 * 1024 * 1024
@@ -100,31 +103,43 @@ async def persist_acquired_artifact(
 
     storage_uri = await upload_file(artifact.path)
 
-    async with session_factory() as session:
-        async with session.begin():
-            stmt = (
-                insert(Artifacts)
-                .values(
-                    artifact_id=uuid7(),
-                    sha256_digest=digest,
-                    storage_uri=storage_uri,
-                    modality=modality,
-                    mime_type=artifact.mime_type,
-                    file_size_bytes=artifact.file_size_bytes,
-                    file_name=artifact.file_name,
-                    status="stored",
+    try:
+        async with session_factory() as session:
+            async with session.begin():
+                stmt = (
+                    insert(Artifacts)
+                    .values(
+                        artifact_id=uuid7(),
+                        sha256_digest=digest,
+                        storage_uri=storage_uri,
+                        modality=modality,
+                        mime_type=artifact.mime_type,
+                        file_size_bytes=artifact.file_size_bytes,
+                        file_name=artifact.file_name,
+                        status="stored",
+                    )
+                    .on_conflict_do_nothing(index_elements=["sha256_digest"])
+                    .returning(Artifacts)
                 )
-                .on_conflict_do_nothing(index_elements=["sha256_digest"])
-                .returning(Artifacts)
-            )
-            persisted = (await session.execute(stmt)).scalar_one_or_none()
+                persisted = (await session.execute(stmt)).scalar_one_or_none()
 
-            if persisted is None:
-                persisted = await session.scalar(
-                    select(Artifacts).where(Artifacts.sha256_digest == digest)
-                )
                 if persisted is None:
-                    raise RuntimeError("artifact persistence race lost without canonical row")
+                    persisted = await session.scalar(
+                        select(Artifacts).where(Artifacts.sha256_digest == digest)
+                    )
+                    if persisted is None:
+                        raise RuntimeError("artifact persistence race lost without canonical row")
+    except Exception:
+        object_key = _storage_object_key(storage_uri)
+        try:
+            await delete_file(object_key)
+        except Exception:
+            logger.warning(
+                "failed to clean up uploaded artifact after persistence error",
+                extra={"event": "artifact.cleanup_failed", "object_key": object_key},
+                exc_info=True,
+            )
+        raise
 
     return PersistedArtifact(
         persisted.artifact_id,
@@ -132,6 +147,11 @@ async def persist_acquired_artifact(
         persisted.storage_uri,
         persisted.file_size_bytes,
     )
+
+
+def _storage_object_key(storage_uri: str) -> str:
+    parts = storage_uri.split("/", 3)
+    return parts[3] if storage_uri.startswith("s3://") and len(parts) == 4 else storage_uri
 
 
 def _file_digest(file_path: Path) -> str:

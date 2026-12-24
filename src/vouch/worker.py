@@ -134,8 +134,9 @@ class Worker:
                 now = time.monotonic()
 
                 if now - self.last_recovery >= settings.recovery_interval:
-                    async for messages in self.ctx.stream.recover(settings.job_queue_group_name, str(self.worker_id), min_idle_ms=60_000, count=10):
-                        await self.handle_messages(messages)
+                    async for messages, _deleted_ids in self.ctx.stream.recover(settings.job_queue_group_name, str(self.worker_id), min_idle_ms=60_000, count=10):
+                        if messages:
+                            await self.handle_messages(messages)
 
                     self.last_recovery = now
 
@@ -194,7 +195,7 @@ class Worker:
 
                 await self.ctx.stream.ack(settings.job_queue_group_name, message_id)
 
-            except ValidationError as e:
+            except (ValidationError, json.JSONDecodeError) as e:
                 logger.error(
                     "malformed payload from redis stream",
                     extra={

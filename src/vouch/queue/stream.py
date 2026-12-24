@@ -108,9 +108,6 @@ class EventStream:
             messages = response[1]
             deleted_ids = response[2]
 
-            if messages:
-                yield messages
-
             if deleted_ids:
                 record_counter("vouch.queue.pending_deleted", "Pending queue entries deleted", attributes={"queue": self.stream_name})
                 logger.warning(
@@ -120,6 +117,9 @@ class EventStream:
                         "count": len(deleted_ids)
                     }
                 )
+
+            if messages or deleted_ids:
+                yield messages, deleted_ids
 
             if cursor in ("0-0", b"0-0"):
                 break
