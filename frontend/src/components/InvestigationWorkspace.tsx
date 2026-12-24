@@ -8,6 +8,7 @@ import { ChatPanel } from './ChatPanel'
 import { InvestigationStatus } from './InvestigationStatus'
 import { SystemLogsPanel } from './SystemLogsPanel'
 import { AgentGraphPanel } from './AgentGraphPanel'
+import { PromptManagerPanel } from './PromptManagerPanel'
 
 const NARROW_QUERY = '(max-width: 1024px)'
 const NARROW_POLL_DELAY_MS = 2000
@@ -29,6 +30,7 @@ export function InvestigationWorkspace({ createEventSource }: InvestigationWorks
   const narrow = useMediaQuery(NARROW_QUERY)
   const [activePanel, setActivePanel] = useState<PanelId>('chat')
   const [collapsed, setCollapsed] = useState<Record<PanelId, boolean>>({ chat: false, logs: false, graph: false })
+  const [promptsCollapsed, setPromptsCollapsed] = useState(true)
   const payloadRef = useRef<{ message: string; files: File[] } | null>(null)
   const pollingRef = useRef<AbortController | null>(null)
   const fallbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -173,6 +175,8 @@ export function InvestigationWorkspace({ createEventSource }: InvestigationWorks
           <AgentGraphPanel graph={state.graph} />
         </div>
       </div>
+
+      <PromptManagerPanel collapsed={promptsCollapsed} onToggle={() => setPromptsCollapsed((value) => !value)} />
     </div>
   )
 }

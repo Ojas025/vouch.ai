@@ -14,8 +14,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from redis.asyncio.client import Redis
 from sqlalchemy import select
+from vouch.agents.registry import PROMPT_VERSION, PROMPTS_DIR
+from vouch.agents.utils import load_prompt
 from vouch.api.ingestion import IngestionResult, WebhookIngestionService
-from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType, TelegramWebhookRequest, WebInvestigationRequest, WhatsAppWebhookRequest
+from vouch.api.models import AgentPrompt, InvestigationStage, SSEEventEnvelope, SSEEventType, TelegramWebhookRequest, WebInvestigationRequest, WhatsAppWebhookRequest
 from vouch.artifacts import AcquiredArtifact, ArtifactValidationError, persist_acquired_artifact, validate_acquired_artifact
 from vouch.bootstrap.obscura import ensure_obscura
 from vouch.config import settings
@@ -519,3 +521,20 @@ async def dev_investigation_events(submission_id: str, request: Request, redis: 
             "X-Accel-Buffering": "no",
         },
     )
+
+
+PROMPT_DISPLAY_OVERRIDES = {"apk_agent": "APK agent"}
+
+
+def prompt_display_name(role: str) -> str:
+    return PROMPT_DISPLAY_OVERRIDES.get(role, role.replace("_", " ").capitalize())
+
+
+@app.get("/v1/dev/agents/prompts")
+async def list_agent_prompts() -> list[AgentPrompt]:
+    """Read-only listing of the prompt each agent role runs with."""
+    prompts = []
+    for path in sorted(PROMPTS_DIR.glob("*.prompt.md")):
+        role = path.name.removesuffix(".prompt.md")
+        prompts.append(AgentPrompt(role=role, display_name=prompt_display_name(role), version=PROMPT_VERSION, content=load_prompt(path)))
+    return prompts

@@ -34,6 +34,12 @@ class WebAttachment(BaseModel):
     file_size_bytes: int = Field(gt=0, le=25 * 1024 * 1024)
     sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
 
+class AgentPrompt(BaseModel):
+    role: str
+    display_name: str
+    version: str
+    content: str
+
 # ================ WhatsApp Webhook Models =====================
 
 class ProviderPayload(BaseModel):

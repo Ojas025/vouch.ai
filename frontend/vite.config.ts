@@ -9,6 +9,16 @@ export default defineConfig({
     apply: 'serve',
   },
   plugins: [react(), tailwindcss()],
+  // The API is same-origin by design (no CORS middleware on the server), so dev
+  // requests to /v1/* have to be forwarded rather than given a separate origin.
+  server: {
+    proxy: {
+      '/v1': {
+        target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
+    },
+  },
   test: {
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
