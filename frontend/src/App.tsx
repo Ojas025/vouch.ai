@@ -3,6 +3,8 @@ import type { FormEvent } from 'react'
 import { gsap } from 'gsap'
 import { MotionPathPlugin } from 'gsap/MotionPathPlugin'
 import './App.css'
+import './workspace.css'
+import { InvestigationWorkspace } from './components/InvestigationWorkspace'
 
 gsap.registerPlugin(MotionPathPlugin)
 
@@ -259,38 +261,17 @@ function LandingPage() {
 
 function InvestigationPage() {
   return (
-    <div className="investigation-page">
-      <header className="investigation-header content-width">
+    <div className="investigation-workspace-page">
+      <header className="workspace-header">
         <a className="brand" href="/" aria-label="Vouch.ai home">
-          <img src="/logo.svg" alt="" width="52" height="52" />
+          <img src="/logo.svg" alt="" width="40" height="40" />
           <span>vouch.ai</span>
         </a>
-        <span className="header-note">investigation workspace</span>
+        <span className="workspace-subtitle">investigation workspace</span>
       </header>
 
-      <main className="investigation-shell content-width">
-        <section className="investigation-compose" aria-labelledby="investigation-title">
-          <p className="section-kicker">new investigation</p>
-          <h1 id="investigation-title">What should Vouch investigate?</h1>
-          <form onSubmit={(event) => event.preventDefault()}>
-            <label htmlFor="investigation-message">Message</label>
-            <textarea id="investigation-message" name="message" required placeholder="Describe the claim, message, or question to investigate." />
-            <label className="attachment-input" htmlFor="investigation-attachment">
-              <span>Attachment</span>
-              <input id="investigation-attachment" name="attachment" type="file" accept=".pdf,.docx,.png,.jpg,.jpeg" />
-            </label>
-            <button type="submit">Start investigation <span aria-hidden="true">↗</span></button>
-          </form>
-        </section>
-
-        <section className="progress-panel" aria-labelledby="progress-title" aria-live="polite">
-          <div>
-            <p className="section-kicker">progress</p>
-            <h2 id="progress-title">No investigation running.</h2>
-          </div>
-          <p>Submit a message or attachment to see investigation updates here.</p>
-          <div className="progress-track" aria-hidden="true"><span /></div>
-        </section>
+      <main className="workspace-main" aria-label="Investigation workspace">
+        <InvestigationWorkspace />
       </main>
     </div>
   )

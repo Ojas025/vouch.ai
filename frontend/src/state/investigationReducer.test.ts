@@ -85,6 +85,7 @@ describe('submission', () => {
 
     expect(state.lifecycle).toBe('failed')
     expect(state.error).toBe('File too large')
+    expect(state.errorKind).toBe('submission')
     const last = state.messages.at(-1)
     expect(last?.kind).toBe('failure')
     expect(last?.role).toBe('assistant')
@@ -99,6 +100,7 @@ describe('submission', () => {
     })
 
     expect(state.error).toBe('Attach a PDF, PNG, JPEG or APK.')
+    expect(state.errorKind).toBe('validation')
     expect(state.lifecycle).toBe('idle')
     expect(state.messages).toEqual([])
   })

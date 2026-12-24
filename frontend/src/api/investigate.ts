@@ -22,8 +22,8 @@ export interface AttachmentIssue {
   reason: string
 }
 
-export interface ValidatedAttachments {
-  accepted: AttachmentCandidate[]
+export interface ValidatedAttachments<T extends AttachmentCandidate = AttachmentCandidate> {
+  accepted: T[]
   issues: AttachmentIssue[]
 }
 
@@ -44,7 +44,7 @@ function isAllowedType(type: string): boolean {
 }
 
 /** Rejects unsupported and oversized files before any network work happens. */
-export function validateAttachments(files: readonly AttachmentCandidate[]): ValidatedAttachments {
+export function validateAttachments<T extends AttachmentCandidate>(files: readonly T[]): ValidatedAttachments<T> {
   if (files.length > MAX_ATTACHMENTS) {
     return {
       accepted: [],
@@ -52,7 +52,7 @@ export function validateAttachments(files: readonly AttachmentCandidate[]): Vali
     }
   }
 
-  const accepted: AttachmentCandidate[] = []
+  const accepted: T[] = []
   const issues: AttachmentIssue[] = []
 
   for (const file of files) {

@@ -54,6 +54,8 @@ export interface InvestigationState {
   logs: LogEntry[]
   graph: Record<string, GraphNodeStatus>
   error: string | null
+  /** Distinguishes a composer-level validation message from a chat-level submission failure. */
+  errorKind: 'validation' | 'submission' | null
   result: SynthesisResult | null
 }
 
@@ -83,6 +85,7 @@ export const initialState: InvestigationState = {
   logs: [],
   graph: {},
   error: null,
+  errorKind: null,
   result: null,
 }
 
@@ -151,6 +154,7 @@ function startMessage(state: InvestigationState, action: { eventId: string; mess
     eventId: action.eventId,
     lastEventId: null,
     error: null,
+    errorKind: null,
     result: null,
     logs: [],
     graph: {},
@@ -222,7 +226,7 @@ function handleStatus(
 function handleResult(state: InvestigationState, result: PersistedResult): InvestigationState {
   const synthesis = readSynthesis(result)
   if (state.messages.some((message) => message.kind === 'result')) {
-    return { ...state, lifecycle: 'completed', result: synthesis, error: null }
+    return { ...state, lifecycle: 'completed', result: synthesis, error: null, errorKind: null }
   }
 
   const messages = [
@@ -240,7 +244,7 @@ function handleResult(state: InvestigationState, result: PersistedResult): Inves
     },
   ]
 
-  return { ...state, lifecycle: 'completed', result: synthesis, error: null, messages }
+  return { ...state, lifecycle: 'completed', result: synthesis, error: null, errorKind: null, messages }
 }
 
 export function investigationReducer(
@@ -253,12 +257,13 @@ export function investigationReducer(
     case 'retry':
       return startMessage(state, action)
     case 'submit/success':
-      return { ...state, lifecycle: 'queued', submissionId: action.submissionId, error: null }
+      return { ...state, lifecycle: 'queued', submissionId: action.submissionId, error: null, errorKind: null }
     case 'submit/failure':
       return {
         ...state,
         lifecycle: 'failed',
         error: action.error,
+        errorKind: 'submission',
         messages: [
           ...state.messages,
           {
@@ -272,7 +277,7 @@ export function investigationReducer(
         ],
       }
     case 'validation/error':
-      return { ...state, error: action.error }
+      return { ...state, error: action.error, errorKind: 'validation' }
     case 'stream/open':
       return { ...state, stream: 'connecting' }
     case 'stream/event':
