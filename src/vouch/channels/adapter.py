@@ -1,7 +1,11 @@
+"""Provide the adapter module."""
+
 from typing import Protocol
 
 
 class ChannelAdapter(Protocol):
+    """Represent ChannelAdapter."""
+
     async def send_message(self, recipient: str, message: str) -> str:
         """Send a message to the recipient via the channel.
 

@@ -1,11 +1,33 @@
+"""Provide the registry module."""
+
 from pathlib import Path
 
 from vouch.agents.llm import Capability, LLMProfile
-from vouch.agents.models import AgentProfile, AgentRole, EvidenceCandidateBatch, HypothesesOutput, OrchestratorOutput, SynthesisOutput, VerifierOutput
+from vouch.agents.models import (
+    AgentProfile,
+    AgentRole,
+    EvidenceCandidateBatch,
+    HypothesesOutput,
+    OrchestratorOutput,
+    SynthesisOutput,
+    VerifierOutput,
+)
 from vouch.config import settings
 from vouch.tools.models import ToolDefinition, ToolSideEffects
 from vouch.tools.tools.entity import EntityIntelArgs, EntityIntelOutput, entity_intel
-from vouch.tools.tools.web import ExtractPageContentArgs, ExtractPageContentOutput, ScreenshotPageArgs, ScreenshotPageOutput, WebInspectArgs, WebInspectOutput, WebSearchArgs, extract_page_content, screenshot_page, web_inspect, web_search
+from vouch.tools.tools.web import (
+    ExtractPageContentArgs,
+    ExtractPageContentOutput,
+    ScreenshotPageArgs,
+    ScreenshotPageOutput,
+    WebInspectArgs,
+    WebInspectOutput,
+    WebSearchArgs,
+    extract_page_content,
+    screenshot_page,
+    web_inspect,
+    web_search,
+)
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 PROMPTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -30,7 +52,7 @@ TOOL_DEFINITIONS: list[ToolDefinition] = [
         output_model=EntityIntelOutput,
         side_effects=ToolSideEffects.NETWORK,
         timeout_sec=30.0,
-        max_calls_per_investigation=10
+        max_calls_per_investigation=10,
     ),
     ToolDefinition(
         tool_name="web_inspect",
@@ -40,7 +62,7 @@ TOOL_DEFINITIONS: list[ToolDefinition] = [
         output_model=WebInspectOutput,
         side_effects=ToolSideEffects.NETWORK,
         timeout_sec=15.0,
-        max_calls_per_investigation=10
+        max_calls_per_investigation=10,
     ),
     ToolDefinition(
         tool_name="extract_page_content",
@@ -50,7 +72,7 @@ TOOL_DEFINITIONS: list[ToolDefinition] = [
         output_model=ExtractPageContentOutput,
         side_effects=ToolSideEffects.NETWORK,
         timeout_sec=25.0,
-        max_calls_per_investigation=10
+        max_calls_per_investigation=10,
     ),
     ToolDefinition(
         tool_name="screenshot_page",
@@ -60,7 +82,7 @@ TOOL_DEFINITIONS: list[ToolDefinition] = [
         output_model=ScreenshotPageOutput,
         side_effects=ToolSideEffects.NETWORK,
         timeout_sec=25.0,
-        max_calls_per_investigation=15
+        max_calls_per_investigation=15,
     ),
     ToolDefinition(
         tool_name="web_search",
@@ -70,17 +92,12 @@ TOOL_DEFINITIONS: list[ToolDefinition] = [
         output_model=WebInspectOutput,
         side_effects=ToolSideEffects.NETWORK,
         timeout_sec=25.0,
-        max_calls_per_investigation=10
-    )
+        max_calls_per_investigation=10,
+    ),
 ]
 
 TOOLSETS = {
-    AgentRole.ORCHESTRATOR: {
-        "evidence_query",
-        "evidence_trace",
-        "memory_recall",
-        "decide"
-    },
+    AgentRole.ORCHESTRATOR: {"evidence_query", "evidence_trace", "memory_recall", "decide"},
     AgentRole.WEB_AGENT: {
         "evidence_query",
         "evidence_trace",
@@ -88,13 +105,9 @@ TOOLSETS = {
         "web_inspect",
         "extract_page_content",
         "screenshot_page",
-        "web_search"
+        "web_search",
     },
-    AgentRole.APK_AGENT: {
-        "evidence_query",
-        "evidence_trace",
-        "entity_intel"
-    },
+    AgentRole.APK_AGENT: {"evidence_query", "evidence_trace", "entity_intel"},
     AgentRole.ARTIFACT_AGENT: {
         "evidence_query",
         "evidence_trace",
@@ -104,22 +117,17 @@ TOOLSETS = {
         "evidence_query",
         "evidence_trace",
         "entity_intel",
-        "memory_recall"
+        "memory_recall",
     },
-    AgentRole.VERIFIER: {
-        "evidence_query",
-        "evidence_trace",
-        "entity_intel",
-        "memory_recall"
-    },
-    AgentRole.SYNTHESIS: {}
+    AgentRole.VERIFIER: {"evidence_query", "evidence_trace", "entity_intel", "memory_recall"},
+    AgentRole.SYNTHESIS: {},
 }
 
 PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.ORCHESTRATOR: AgentProfile(
         role=AgentRole.ORCHESTRATOR,
         llm_profile=LLMProfile(
-            **LLM_CONNECTION,
+            **LLM_CONNECTION,  # ty: ignore[invalid-argument-type]
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA, Capability.REASONING],
             output_model=OrchestratorOutput,
         ),
@@ -130,7 +138,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.APK_AGENT: AgentProfile(
         role=AgentRole.APK_AGENT,
         llm_profile=LLMProfile(
-            **LLM_CONNECTION,
+            **LLM_CONNECTION,  # ty: ignore[invalid-argument-type]
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=EvidenceCandidateBatch,
         ),
@@ -141,7 +149,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.WEB_AGENT: AgentProfile(
         role=AgentRole.WEB_AGENT,
         llm_profile=LLMProfile(
-            **LLM_CONNECTION,
+            **LLM_CONNECTION,  # ty: ignore[invalid-argument-type]
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=EvidenceCandidateBatch,
         ),
@@ -152,7 +160,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.ARTIFACT_AGENT: AgentProfile(
         role=AgentRole.ARTIFACT_AGENT,
         llm_profile=LLMProfile(
-            **LLM_CONNECTION,
+            **LLM_CONNECTION,  # ty: ignore[invalid-argument-type]
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=EvidenceCandidateBatch,
         ),
@@ -163,7 +171,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.HYPOTHESIS_AGENT: AgentProfile(
         role=AgentRole.HYPOTHESIS_AGENT,
         llm_profile=LLMProfile(
-            **LLM_CONNECTION,
+            **LLM_CONNECTION,  # ty: ignore[invalid-argument-type]
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA, Capability.VISION],
             output_model=HypothesesOutput,
         ),
@@ -174,7 +182,7 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.VERIFIER: AgentProfile(
         role=AgentRole.VERIFIER,
         llm_profile=LLMProfile(
-            **LLM_CONNECTION,
+            **LLM_CONNECTION,  # ty: ignore[invalid-argument-type]
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=VerifierOutput,
         ),
@@ -185,12 +193,12 @@ PROFILES: dict[AgentRole, AgentProfile] = {
     AgentRole.SYNTHESIS: AgentProfile(
         role=AgentRole.SYNTHESIS,
         llm_profile=LLMProfile(
-            **LLM_CONNECTION,
+            **LLM_CONNECTION,  # ty: ignore[invalid-argument-type]
             capabilities=[Capability.TOOLS, Capability.JSON_SCHEMA],
             output_model=SynthesisOutput,
         ),
         allowed_tools=frozenset(TOOLSETS[AgentRole.SYNTHESIS]),
         network_policy="none",
         prompt_version=PROMPT_VERSION,
-    )
+    ),
 }

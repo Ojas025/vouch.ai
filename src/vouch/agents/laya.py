@@ -1,9 +1,13 @@
+"""Provide the laya module."""
+
 import copy
 import time
-from typing import Any, Literal, OrderedDict
+from collections import OrderedDict
+from typing import Any, Literal
 
 import laya
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
 from vouch.logger import get_logger
 from vouch.observability.spans import span
 from vouch.utils import RetryPolicy, _backoff, _is_retryable
@@ -12,49 +16,64 @@ logger = get_logger(__name__)
 
 _CACHE_MISS = object()
 
+
 class LayaProfile(BaseModel):
+    """Represent LayaProfile."""
+
     model_config = ConfigDict(frozen=True)
 
     role: str
     decision_schema: type[BaseModel]
 
     batch_size: int = Field(default=32, ge=1)
-    cache_size: int = Field(default=1024, ge=0) # 0 disables the cache
+    cache_size: int = Field(default=1024, ge=0)  # 0 disables the cache
     cache_ttl_s: float = Field(default=300.0, gt=0)
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
 
     @model_validator(mode="after")
     def valid_retry_policy(self) -> "LayaProfile":
+        """Implement the valid retry policy operation."""
         if self.retry_policy.enabled and self.retry_policy.max_attempts < 1:
-            raise ValueError("retry_policy.max_attempts must be >= 2 if retry_policy.enabled is True")
-        return self
+            raise ValueError(
+                "retry_policy.max_attempts must be >= 2 if retry_policy.enabled is True"
+            )
+        return self  # noqa: SCT102
+
 
 class LayaError(RuntimeError):
+    """Represent LayaError."""
+
     ...
+
 
 Reason = Literal["invalid_input", "error", "low_confidence"]
 
+
 class LayaResult(BaseModel):
+    """Represent LayaResult."""
+
     model_config = ConfigDict(frozen=True)
 
     ok: bool
-    value: Any = None # result of return_details=True
+    value: Any = None  # result of return_details=True
     reason: Reason | None = None
     error: str | None = None
     cached: bool = False
 
-    def unwrap(self) -> Any:
+    def unwrap(self) -> Any:  # noqa: ANN401
+        """Implement the unwrap operation."""
         if not self.ok:
             raise LayaError(f"{self.reason}: {self.error}")
-        return self.value
+        return self.value  # noqa: SCT102
+
 
 class _LRUCache:
-    def __init__(self, size: int, ttl: float):
+    def __init__(self, size: int, ttl: float) -> None:
         self._size = size
         self._ttl = ttl
         self._d: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 
-    def get(self, key: str) -> Any:
+    def get(self, key: str) -> Any:  # noqa: ANN401
         if not self._size:
             return _CACHE_MISS
 
@@ -70,9 +89,9 @@ class _LRUCache:
 
         # move recently accessed element to start
         self._d.move_to_end(key)
-        return val
+        return val  # noqa: SCT103
 
-    def put(self, key: str, val: Any) -> None:
+    def put(self, key: str, val: Any) -> None:  # noqa: ANN401
         if not self._size:
             return
 
@@ -83,10 +102,12 @@ class _LRUCache:
         while len(self._d) > self._size:
             self._d.popitem(last=False)
 
-class LayaClient:
-    """Reusable laya client for structured decisions.   """
 
-    def __init__(self, profile: LayaProfile):
+class LayaClient:
+    """Reusable laya client for structured decisions."""
+
+    def __init__(self, profile: LayaProfile) -> None:
+        """Initialize the   init   instance."""
         self.profile = profile
 
         self.agent = laya.load("convaiinnovations/laya", subfolder="typed-decisions")
@@ -107,18 +128,18 @@ class LayaClient:
             exc_info=error,
         )
 
-    def _normalize_value(self, value: Any) -> BaseModel:
+    def _normalize_value(self, value: Any) -> BaseModel:  # noqa: ANN401
         if isinstance(value, BaseModel):
-            raw =  value.model_dump()
+            raw = value.model_dump()
         elif isinstance(value, dict):
             raw = value
         else:
             raise LayaError(f"Unexpected decision value type: {type(value)}")
 
-        validated = self.profile.decision_schema.model_validate(raw)
-        return validated
+        return self.profile.decision_schema.model_validate(raw)
 
-    def decide_many(self, states: list[str]) -> list[LayaResult]:
+    def decide_many(self, states: list[str]) -> list[LayaResult]:  # noqa: C901
+        """Implement the decide many operation."""
         results: list[LayaResult | None] = [None] * len(states)
         misses = []
         miss_indices = []
@@ -150,7 +171,7 @@ class LayaClient:
                             fresh = self.agent.decide_batch(
                                 misses,
                                 schema=self.profile.decision_schema,
-                                batch_size=self.profile.batch_size
+                                batch_size=self.profile.batch_size,
                             )
 
                         except Exception as e:
@@ -158,19 +179,21 @@ class LayaClient:
                             final = not retryable or attempt == attempts - 1
 
                             self._fail(e, attempt + 1, final)
-                            if final:
+                            if final:  # noqa: SCT101
                                 raise
 
                             time.sleep(_backoff(attempt, policy))
                             continue
-                        break
+                        break  # noqa: SCT102
 
                 if fresh is None:
                     raise LayaError("Laya produced no result after all attempts")
 
                 fresh = list(fresh)
                 if len(fresh) != len(misses):
-                    raise LayaError(f"Laya returned a different number of decisions than requested: {len(fresh)} != {len(misses)}")
+                    raise LayaError(
+                        f"Laya returned a different number of decisions than requested: {len(fresh)} != {len(misses)}"
+                    )
 
                 for index, raw_value in zip(miss_indices, fresh, strict=True):
                     value = self._normalize_value(raw_value)
@@ -186,4 +209,5 @@ class LayaClient:
         return [result for result in results if result is not None]
 
     def decide(self, state: str) -> LayaResult:
+        """Implement the decide operation."""
         return self.decide_many([state])[0]

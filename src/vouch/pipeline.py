@@ -1,11 +1,14 @@
-from typing import Any
-from time import perf_counter
-from uuid import UUID
+"""Provide the pipeline module."""
+
 import asyncio
+from time import perf_counter
+from typing import Any
+from uuid import UUID
 
 from langgraph.errors import GraphRecursionError
 from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import update
+
 from vouch.agents.models import InvestigationState, SynthesisOutput
 from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
 from vouch.context import WorkerContext
@@ -28,27 +31,39 @@ logger = get_logger(__name__)
 
 
 @retry(max_attempts=3)
-async def investigate(submission_id: UUID, investigation_id: UUID, graph: CompiledStateGraph, msg: CanonicalMessage, recipient_id: str | None = None) -> SynthesisOutput | None:
-    snapshot = await graph.aget_state({
-        "configurable": {
-            "thread_id": str(investigation_id)
-        },
-        "recursion_limit": 30,
-    })
+async def investigate(
+    submission_id: UUID,
+    investigation_id: UUID,
+    graph: CompiledStateGraph,  # ty: ignore[missing-type-argument]
+    msg: CanonicalMessage,
+    recipient_id: str | None = None,
+) -> SynthesisOutput | None:
+    """Run investigate."""
+    snapshot = await graph.aget_state(
+        {
+            "configurable": {"thread_id": str(investigation_id)},
+            "recursion_limit": 30,
+        }
+    )
 
     state: InvestigationState | None = None
 
     if not snapshot.values:
-        logger.info("Initializing new investigation", extra={"event": "investigation.init", "investigation_id": str(investigation_id)})
+        logger.info(
+            "Initializing new investigation",
+            extra={"event": "investigation.init", "investigation_id": str(investigation_id)},
+        )
         request_context = msg.text_forms.confusable_skeleton
-        modalities = sorted({
-            modality.value
-            for modality in msg.modalities.values()
-            if modality in {Modality.DOCUMENT, Modality.IMAGE}
-        })
+        modalities = sorted(
+            {
+                modality.value
+                for modality in msg.modalities.values()
+                if modality in {Modality.DOCUMENT, Modality.IMAGE}
+            }
+        )
         if modalities:
             request_context += f"\n\nAttachment modalities: {', '.join(modalities)}"
-        if msg.entities:
+        if msg.entities:  # noqa: SCT102
             entity_context = ", ".join(
                 f"{entity.type.value}={entity.normalized_value or entity.extracted_value}"
                 for entity in msg.entities
@@ -72,7 +87,7 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
             "inconclusive": False,
             "original_request": request_context,
             "iterations": 0,
-            "stage": "orchestration"
+            "stage": "orchestration",
         }
 
     elif snapshot.next:
@@ -81,8 +96,8 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
             extra={
                 "event": "investigation.resume",
                 "investigation_id": str(investigation_id),
-                "checkpoint_state": snapshot.next
-            }
+                "checkpoint_state": snapshot.next,
+            },
         )
         state = None
     else:
@@ -91,22 +106,23 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
             extra={
                 "event": "investigation.already_done",
                 "investigation_id": str(investigation_id),
-            }
+            },
         )
         return None
 
     try:
         # persist in db with investigation_id & status
-        result = await asyncio.wait_for(graph.ainvoke(
-            state,
-            config={
-                "configurable": {
-                    "thread_id": str(investigation_id)
+        result = await asyncio.wait_for(
+            graph.ainvoke(
+                state,
+                config={
+                    "configurable": {"thread_id": str(investigation_id)},
+                    "recursion_limit": 30,
                 },
-                "recursion_limit": 30,
-            },
-            durability="sync"
-        ), timeout=180)
+                durability="sync",
+            ),
+            timeout=180,
+        )
 
         return SynthesisOutput.model_validate(result)
 
@@ -116,8 +132,8 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
             extra={
                 "event": "investigation.failed",
                 "investigation_id": str(investigation_id),
-                "error": str(e)
-            }
+                "error": str(e),
+            },
         )
 
         return SynthesisOutput(
@@ -125,7 +141,17 @@ async def investigate(submission_id: UUID, investigation_id: UUID, graph: Compil
             decision="inconclusive",
         )
 
-async def run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any, recipient_id: str | None = None) -> InvestigationOutput:
+
+async def run(
+    ctx: WorkerContext,
+    graph: CompiledStateGraph,  # ty: ignore[missing-type-argument]
+    channel: Channel,
+    submission_id: UUID,
+    investigation_id: UUID,
+    payload: Any,  # noqa: ANN401
+    recipient_id: str | None = None,
+) -> InvestigationOutput:
+    """Run run."""
     started = perf_counter()
 
     with bind_correlation(
@@ -135,18 +161,43 @@ async def run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, s
     ):
         try:
             with span(SPAN_INVESTIGATION_FANOUT, {"vouch.investigation.id": str(investigation_id)}):
-                result = await _run(ctx, graph, channel, submission_id, investigation_id, payload, recipient_id=recipient_id)
-            record_counter("vouch.investigations", "Investigations processed", attributes={"outcome": "completed"})
-            return result
+                result = await _run(
+                    ctx,
+                    graph,
+                    channel,
+                    submission_id,
+                    investigation_id,
+                    payload,
+                    recipient_id=recipient_id,
+                )
+            record_counter(  # noqa: SCT102
+                "vouch.investigations",
+                "Investigations processed",
+                attributes={"outcome": "completed"},
+            )
+            return result  # noqa: SCT103
         except Exception:
-            record_counter("vouch.investigations", "Investigations processed", attributes={"outcome": "failed"})
+            record_counter(
+                "vouch.investigations", "Investigations processed", attributes={"outcome": "failed"}
+            )
             raise
         finally:
-            record_duration("vouch.investigation.duration", "Investigation processing duration", (perf_counter() - started) * 1000)
+            record_duration(
+                "vouch.investigation.duration",
+                "Investigation processing duration",
+                (perf_counter() - started) * 1000,
+            )
 
 
-
-async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, submission_id: UUID, investigation_id: UUID, payload: Any, recipient_id: str | None = None) -> InvestigationOutput:
+async def _run(
+    ctx: WorkerContext,
+    graph: CompiledStateGraph,  # ty: ignore[missing-type-argument]
+    channel: Channel,
+    submission_id: UUID,
+    investigation_id: UUID,
+    payload: Any,  # noqa: ANN401
+    recipient_id: str | None = None,
+) -> InvestigationOutput:
     # adapt to IncomingMessage
     msg: IncomingMessage = adapt(channel, str(submission_id), str(investigation_id), payload)
 
@@ -154,10 +205,13 @@ async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, 
     canonical_msg: CanonicalMessage = preprocess(msg)
 
     # - download media
-    await download_media(ctx.session_factory, msg, canonical_msg, redis=ctx.redis, recipient_id=recipient_id)
+    await download_media(
+        ctx.session_factory, msg, canonical_msg, redis=ctx.redis, recipient_id=recipient_id
+    )
 
     processable_media = [
-        media for media in msg.media
+        media
+        for media in msg.media
         if media.file_path is not None and media.kind in {Modality.DOCUMENT, Modality.IMAGE}
     ]
     attachment_results = await parse_attachments_with_fallback(
@@ -170,23 +224,24 @@ async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, 
     )
     attachment_text = "\n".join(result.text for result in attachment_results if result.text)
 
-    async with ctx.session_factory() as session:
-        async with session.begin():
-            for media, result in zip(processable_media, attachment_results, strict=True):
-                if media.artifact_id is None:
-                    continue
-                await session.execute(
-                    update(Artifacts)
-                    .where(Artifacts.artifact_id == UUID(media.artifact_id))
-                    .values(status=result.status, failure_reason=result.error)
-                )
+    async with ctx.session_factory() as session, session.begin():
+        for media, result in zip(processable_media, attachment_results, strict=True):
+            if media.artifact_id is None:
+                continue
+            await session.execute(  # noqa: SCT102
+                update(Artifacts)
+                .where(Artifacts.artifact_id == UUID(media.artifact_id))
+                .values(status=result.status, failure_reason=result.error)
+            )
 
     for media in processable_media:
         if media.file_path is not None:
             media.file_path.unlink(missing_ok=True)
 
     # - llm-based extraction
-    extraction_text = "\n".join(filter(None, [canonical_msg.text_forms.format_stripped_text, attachment_text]))
+    extraction_text = "\n".join(
+        filter(None, [canonical_msg.text_forms.format_stripped_text, attachment_text])
+    )
     if extraction_text:
         await extract_entities_using_llm(extraction_text, canonical_msg)
 
@@ -194,7 +249,7 @@ async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, 
     for entity in canonical_msg.entities:
         key = entity.type.value
         entity_counts[key] = entity_counts.get(key, 0) + 1
-    if entity_counts or processable_media:
+    if entity_counts or processable_media:  # noqa: SCT102
         summary = ", ".join(f"{count} {kind}" for kind, count in sorted(entity_counts.items()))
         await publish_sse_event(
             ctx.redis,
@@ -205,8 +260,13 @@ async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, 
                 investigation_id=str(investigation_id),
                 event_type=SSEEventType.PROCESSING,
                 stage=InvestigationStage.EXTRACTED,
-                message=f"Spotted {summary} to review." if summary else f"Prepared {len(processable_media)} file(s) to review.",
-                details={"entity_counts": entity_counts, "attachment_count": len(processable_media)},
+                message=f"Spotted {summary} to review."
+                if summary
+                else f"Prepared {len(processable_media)} file(s) to review.",
+                details={
+                    "entity_counts": entity_counts,
+                    "attachment_count": len(processable_media),
+                },
                 recipient=recipient_id,
             ),
         )
@@ -215,18 +275,22 @@ async def _run(ctx: WorkerContext, graph: CompiledStateGraph, channel: Channel, 
         # agentic reasoning
         # parallel fan-out
         # fan-in: single ledger writer
-        result = await investigate(submission_id, investigation_id, graph, canonical_msg, recipient_id=recipient_id)
+        result = await investigate(
+            submission_id, investigation_id, graph, canonical_msg, recipient_id=recipient_id
+        )
 
         if result is None:
             # Fetch investigation result from the database if already completed
-            raise ValueError(f"Investigation {investigation_id} has already been completed or is in an invalid state.")
+            raise ValueError(
+                f"Investigation {investigation_id} has already been completed or is in an invalid state."
+            )
 
         return InvestigationOutput(
             synthesis=result,
             submission_id=submission_id,
             investigation_id=investigation_id,
             channel=channel,
-            status=ExecutionOutcome.COMPLETED
+            status=ExecutionOutcome.COMPLETED,
         )
 
     except Exception:

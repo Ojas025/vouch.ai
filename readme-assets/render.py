@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+"""Provide the render module."""
+
 import io
 import pathlib
 import sys
 
 from PIL import Image
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright  # ty: ignore[import-not-found]
 
 if len(sys.argv) != 3:
     raise SystemExit("usage: render.py assets.html output-directory")
@@ -19,7 +21,9 @@ warnings = []
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch()
     for theme, suffix in (("light", ""), ("dark", "-dark")):
-        page = browser.new_page(viewport={"width": 1000, "height": 800}, device_scale_factor=2, color_scheme=theme)
+        page = browser.new_page(
+            viewport={"width": 1000, "height": 800}, device_scale_factor=2, color_scheme=theme
+        )
         page.goto(source.as_uri())
         page.evaluate("document.fonts.ready")
         elements = page.query_selector_all("[data-asset]")
@@ -59,6 +63,6 @@ for tile in tiles:
     sheet.paste(tile, (0, y))
     y += tile.height
 sheet.save(output / "_phone.png")
-print("\n\n".join(snippets))
+print("\n\n".join(snippets))  # noqa: T201
 for warning in dict.fromkeys(warnings):
-    print(f"WARN {warning}", file=sys.stderr)
+    print(f"WARN {warning}", file=sys.stderr)  # noqa: T201

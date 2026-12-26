@@ -4,9 +4,9 @@ ContextVars rather than a thread-local because the boundaries are asynchronous.
 Snapshot at record creation: the JSON formatter runs where the context is gone.
 """
 
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator
 
 request_id: ContextVar[str | None] = ContextVar("vouch_request_id", default=None)
 submission_id: ContextVar[str | None] = ContextVar("vouch_submission_id", default=None)
@@ -35,9 +35,11 @@ def current_correlation() -> dict[str, str]:
 
 
 @contextmanager
-def bind_correlation(**fields: str | None) -> Iterator[None]:
+def bind_correlation(**fields: str | None) -> Generator[None]:
     """Bind execution identifiers for the block; tokens always reset."""
-    tokens = [(CONTEXT_VARS[n], CONTEXT_VARS[n].set(v)) for n, v in fields.items() if n in CONTEXT_VARS]
+    tokens = [
+        (CONTEXT_VARS[n], CONTEXT_VARS[n].set(v)) for n, v in fields.items() if n in CONTEXT_VARS
+    ]
     try:
         yield
     finally:

@@ -1,3 +1,5 @@
+"""Provide the test artifacts module."""
+
 import base64
 import hashlib
 from pathlib import Path
@@ -24,6 +26,7 @@ from vouch.artifacts import (
 def test_valid_artifact_types_are_accepted(
     tmp_path: Path, file_name: str, mime_type: str, content: bytes
 ) -> None:
+    """Run test valid artifact types are accepted."""
     path = tmp_path / file_name
     path.write_bytes(content)
 
@@ -35,6 +38,7 @@ def test_valid_artifact_types_are_accepted(
 
 
 def test_acquisition_rejects_missing_file(tmp_path: Path) -> None:
+    """Run test acquisition rejects missing file."""
     missing = tmp_path / "missing.pdf"
 
     with pytest.raises(ArtifactValidationError, match="missing"):
@@ -44,6 +48,7 @@ def test_acquisition_rejects_missing_file(tmp_path: Path) -> None:
 
 
 def test_acquisition_rejects_empty_file(tmp_path: Path) -> None:
+    """Run test acquisition rejects empty file."""
     empty = tmp_path / "empty.pdf"
     empty.write_bytes(b"")
 
@@ -55,6 +60,7 @@ def test_acquisition_rejects_empty_file(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("bad_name", ["../notice.pdf", "dir\\notice.pdf", "notice\x00.pdf"])
 def test_acquisition_rejects_unsafe_filenames(tmp_path: Path, bad_name: str) -> None:
+    """Run test acquisition rejects unsafe filenames."""
     path = tmp_path / "safe.pdf"
     path.write_bytes(b"%PDF-1.7\ncontent")
 
@@ -75,6 +81,7 @@ def test_acquisition_rejects_unsafe_filenames(tmp_path: Path, bad_name: str) -> 
 def test_acquisition_rejects_mismatched_content(
     tmp_path: Path, file_name: str, mime_type: str, content: bytes
 ) -> None:
+    """Run test acquisition rejects mismatched content."""
     path = tmp_path / file_name
     path.write_bytes(content)
 
@@ -85,6 +92,7 @@ def test_acquisition_rejects_mismatched_content(
 
 
 def test_acquisition_rejects_files_over_limit(tmp_path: Path) -> None:
+    """Run test acquisition rejects files over limit."""
     path = tmp_path / "large.pdf"
     path.write_bytes(b"%PDF-1.7" + b"x" * MAX_ARTIFACT_SIZE_BYTES)
 
@@ -95,6 +103,7 @@ def test_acquisition_rejects_files_over_limit(tmp_path: Path) -> None:
 
 
 def test_acquisition_accepts_matching_hex_provider_digest(tmp_path: Path) -> None:
+    """Run test acquisition accepts matching hex provider digest."""
     content = b"%PDF-1.7\ncontent"
     path = tmp_path / "notice.pdf"
     path.write_bytes(content)
@@ -113,6 +122,7 @@ def test_acquisition_accepts_matching_hex_provider_digest(tmp_path: Path) -> Non
 
 
 def test_acquisition_accepts_matching_base64_provider_digest(tmp_path: Path) -> None:
+    """Run test acquisition accepts matching base64 provider digest."""
     content = b"%PDF-1.7\ncontent"
     path = tmp_path / "notice.pdf"
     path.write_bytes(content)
@@ -131,6 +141,7 @@ def test_acquisition_accepts_matching_base64_provider_digest(tmp_path: Path) -> 
 
 
 def test_acquisition_rejects_source_digest_mismatch(tmp_path: Path) -> None:
+    """Run test acquisition rejects source digest mismatch."""
     path = tmp_path / "notice.pdf"
     path.write_bytes(b"%PDF-1.7\ncontent")
 

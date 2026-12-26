@@ -18,11 +18,13 @@ class ScriptCount(BaseModel):
     script: str = Field(min_length=1)
     count: int = Field(gt=0)
 
+
 class TextForm(BaseModel):
     text: str
     char_to_raw: list[TextSpan]  # one entry per code point in text
 
     def to_raw_span(self, start: int, end: int) -> TextSpan: ...
+
 
 class TextForms(BaseModel):
     raw: TextForm
@@ -35,6 +37,7 @@ class TextForms(BaseModel):
     unicode_version: str = Field(min_length=1)
     script_unicode_version: str = Field(min_length=1)
     confusables_version: str = Field(min_length=1)
+
 
 def canonicalize(text: str) -> TextForms: ...
 ```

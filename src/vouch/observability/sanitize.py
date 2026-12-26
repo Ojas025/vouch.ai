@@ -37,13 +37,13 @@ SENSITIVE_KEY_FRAGMENTS = frozenset(
     }
 )
 
-_TRANSLATION_TABLE = {c: " " for c in [*range(32), 0x7F]}
+_TRANSLATION_TABLE = dict.fromkeys([*range(32), 127], " ")
 
 
 def is_sensitive_key(key: str) -> bool:
-    """True when a field name suggests credentials or raw content."""
+    """Return whether a field name suggests credentials or raw content."""
     lowered = key.lower()
-    return any(fragment in lowered for fragment in SENSITIVE_KEY_FRAGMENTS)
+    return any(fragment in lowered for fragment in SENSITIVE_KEY_FRAGMENTS)  # noqa: SCT103
 
 
 def scrub_text(value: str) -> str:
@@ -54,10 +54,10 @@ def scrub_text(value: str) -> str:
     """
     if len(value) > MAX_STRING_LEN:
         return value[:MAX_STRING_LEN].translate(_TRANSLATION_TABLE) + TRUNCATION_MARKER
-    return value.translate(_TRANSLATION_TABLE)
+    return value.translate(_TRANSLATION_TABLE)  # noqa: SCT102
 
 
-def sanitize(value: Any, depth: int = 0) -> Any:
+def sanitize(value: Any, depth: int = 0) -> Any:  # noqa: ANN401
     """JSON-safe, bounded, control-character-free copy of ``value``.
 
     The depth cap is also what stops a self-referential structure reaching
@@ -78,7 +78,7 @@ def sanitize(value: Any, depth: int = 0) -> Any:
     return scrub_text(str(value))
 
 
-def _sanitize_sequence(value: Any, depth: int) -> Any:
+def _sanitize_sequence(value: Any, depth: int) -> Any:  # noqa: ANN401
     if depth >= MAX_DEPTH:
         return OMITTED
 
@@ -86,10 +86,10 @@ def _sanitize_sequence(value: Any, depth: int) -> Any:
     bounded = [sanitize(item, depth + 1) for item in islice(value, MAX_COLLECTION_ITEMS)]
     if len(value) > MAX_COLLECTION_ITEMS:
         bounded.append(OMITTED)
-    return bounded
+    return bounded  # noqa: SCT102
 
 
-def _sanitize_mapping(value: dict, depth: int) -> dict:
+def _sanitize_mapping(value: dict[str, Any], depth: int) -> dict[str, Any] | str:
     if depth >= MAX_DEPTH:
         return OMITTED
 

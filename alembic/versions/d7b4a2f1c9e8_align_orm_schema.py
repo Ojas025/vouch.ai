@@ -2,7 +2,6 @@
 
 from alembic import op
 
-
 revision = "d7b4a2f1c9e8"
 down_revision = "c3a24f71b201"
 branch_labels = None
@@ -10,6 +9,7 @@ depends_on = None
 
 
 def upgrade() -> None:
+    """Run upgrade."""
     op.execute(
         "ALTER TABLE investigations "
         "ADD COLUMN IF NOT EXISTS tool_call_limit INTEGER DEFAULT 30 NOT NULL, "
@@ -96,10 +96,17 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute("ALTER TABLE evidence_ledger DROP CONSTRAINT IF EXISTS ck_evidence_supersession_consistency")
-    op.execute("ALTER TABLE evidence_ledger DROP CONSTRAINT IF EXISTS ck_evidence_no_self_supersession")
+    """Run downgrade."""
+    op.execute(
+        "ALTER TABLE evidence_ledger DROP CONSTRAINT IF EXISTS ck_evidence_supersession_consistency"
+    )
+    op.execute(
+        "ALTER TABLE evidence_ledger DROP CONSTRAINT IF EXISTS ck_evidence_no_self_supersession"
+    )
     op.execute("ALTER TABLE evidence_ledger DROP CONSTRAINT IF EXISTS uq_evidence_supersession")
-    op.execute("ALTER TABLE evidence_ledger DROP CONSTRAINT IF EXISTS fk_evidence_supersession_investigation")
+    op.execute(
+        "ALTER TABLE evidence_ledger DROP CONSTRAINT IF EXISTS fk_evidence_supersession_investigation"
+    )
     op.execute("ALTER TABLE evidence_ledger DROP COLUMN IF EXISTS supersession_reason")
     op.execute("ALTER TABLE evidence_ledger DROP COLUMN IF EXISTS supersedes_evidence_id")
     op.execute("DROP TYPE IF EXISTS supersessionreason")

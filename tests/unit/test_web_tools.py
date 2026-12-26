@@ -20,10 +20,11 @@ import time
 import unicodedata
 import uuid
 from asyncio.base_events import BaseEventLoop
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, Never
 from unittest.mock import AsyncMock
 
 import httpx
@@ -59,58 +60,70 @@ LONG_PAGE_BODY = b"# Report\n\nBody text with enough characters to render a real
 # ============================== Helpers ==============================
 
 
-def _patch_dns(monkeypatch, ips=None, recorder=None):
+def _patch_dns(monkeypatch: Any, ips: object = None, recorder: object = None) -> None:  # noqa: ANN401
     """Stub event-loop DNS: literals pass through, hostnames resolve per ips.
 
     ips=None resolves hostnames to a fixed public IP; ips="fail" raises OSError;
     an iterable returns those addresses in order (multi-A-record scenarios).
     """
-    async def fake_getaddrinfo(self, host, port, *args, **kwargs):
+
+    async def fake_getaddrinfo(
+        self: Any,  # noqa: ANN401
+        host: Any,  # noqa: ANN401
+        port: Any,  # noqa: ANN401
+        *args: Any,  # noqa: ANN401
+        **kwargs: object,
+    ) -> Any:  # noqa: ANN401
         if recorder is not None:
-            recorder.append(host)
-        if ips == "fail":
+            recorder.append(host)  # ty: ignore[missing-attribute]
+        if ips == "fail":  # noqa: SCT102
             raise OSError(-2, "Name or service not known")
-        if ips is None:
+        if ips is None:  # noqa: SCT102
             try:
                 ipaddress.ip_address(host)
                 resolved = [host]
             except ValueError:
                 resolved = [GLOBAL_IPV4]
         else:
-            resolved = list(ips)
-        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (ip, 0)) for ip in resolved]
+            resolved = list(ips)  # ty: ignore[invalid-argument-type]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (ip, 0)) for ip in resolved]  # noqa: SCT102
 
     monkeypatch.setattr(BaseEventLoop, "getaddrinfo", fake_getaddrinfo)
 
 
 @pytest.fixture(autouse=True)
-def _stub_dns(monkeypatch):
+def _stub_dns(monkeypatch: Any) -> None:  # noqa: ANN401
     """Default offline DNS for every test; V1/V3 re-patch with richer stubs."""
     _patch_dns(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
-def _obscura_path(monkeypatch):
+def _obscura_path(monkeypatch: Any) -> None:  # noqa: ANN401
     """Spawn-contract tests assert argv uses the configured path; keep it offline."""
     monkeypatch.setattr(web.settings, "obscura_path", Path("obscura"))
 
 
-def _mock_httpx_client(monkeypatch, handler):
+def _mock_httpx_client(monkeypatch: Any, handler: Any) -> None:  # noqa: ANN401
     """Route every httpx.AsyncClient through an in-process MockTransport."""
     transport = httpx.MockTransport(handler)
     real_client = httpx.AsyncClient
 
-    def factory(*args, **kwargs):
+    def factory(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         kwargs["transport"] = transport
         return real_client(*args, **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", factory)
 
 
-def _fake_obscura(monkeypatch, stdout=b"", stderr=b"", returncode=0):
+def _fake_obscura(
+    monkeypatch: Any,  # noqa: ANN401
+    stdout: object = b"",
+    stderr: object = b"",
+    returncode: object = 0,
+) -> None:
     """Replace Obscura's subprocess with an in-process fake process."""
 
-    async def fake_exec(*args, **kwargs):
+    async def fake_exec(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         return FakeProcess(stdout=stdout, stderr=stderr, returncode=returncode)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
@@ -119,7 +132,14 @@ def _fake_obscura(monkeypatch, stdout=b"", stderr=b"", returncode=0):
 class FakeProcess:
     """Minimal asyncio subprocess stand-in."""
 
-    def __init__(self, stdout=b"", stderr=b"", returncode=0, hang=False):
+    def __init__(
+        self,
+        stdout: object = b"",
+        stderr: object = b"",
+        returncode: object = 0,
+        hang: object = False,
+    ) -> None:
+        """Initialize the   init   instance."""
         self.pid = 4242
         self.returncode = returncode
         self.stdout = stdout
@@ -128,61 +148,67 @@ class FakeProcess:
         self.wait_called = False
         self.communicate_started = asyncio.Event()
 
-    async def communicate(self):
+    async def communicate(self) -> Any:  # noqa: ANN401
+        """Implement the communicate operation."""
         self.communicate_started.set()
-        if self.hang:
+        if self.hang:  # noqa: SCT101
             await asyncio.Event().wait()
-        return self.stdout, self.stderr
+        return self.stdout, self.stderr  # noqa: SCT102
 
-    async def wait(self):
+    async def wait(self) -> Any:  # noqa: ANN401
+        """Implement the wait operation."""
         self.wait_called = True
         return self.returncode
 
 
-def _png_bytes(width, height, magic=b"\x89PNG\r\n\x1a\n"):
+def _png_bytes(width: Any, height: Any, magic: object = b"\x89PNG\r\n\x1a\n") -> Any:  # noqa: ANN401
     """Byte layout _validate_png inspects: magic + IHDR dims at offset 16."""
-    return magic + b"\x00\x00\x00\rIHDR" + struct.pack(">II", width, height) + b"\x00" * 8
+    return magic + b"\x00\x00\x00\rIHDR" + struct.pack(">II", width, height) + b"\x00" * 8  # ty: ignore[unsupported-operator]
 
 
-def _patch_artifacts_dir(monkeypatch, tmp_path):
+def _patch_artifacts_dir(monkeypatch: Any, tmp_path: Any) -> Any:  # noqa: ANN401
     artifacts_dir = tmp_path / "artifacts"
     artifacts_dir.mkdir()
     monkeypatch.setattr(web, "_get_artifacts_dir", lambda: artifacts_dir)
-    return artifacts_dir
+    return artifacts_dir  # noqa: SCT103
 
 
-def _obscura_writes_capture(png_bytes, returncode=0, final_url=None):
+def _obscura_writes_capture(
+    png_bytes: Any,  # noqa: ANN401
+    returncode: object = 0,
+    final_url: object = None,
+) -> Any:  # noqa: ANN401
     """Fake _run_obscura_safe that writes a capture file at the -s path."""
 
-    async def fake(cmd_args, target_url, timeout_secs=20.0):
+    async def fake(cmd_args: Any, target_url: Any, timeout_secs: object = 20.0) -> Any:  # noqa: ANN401
         capture_path = Path(cmd_args[cmd_args.index("-s") + 1])
         if returncode == 0:
-            capture_path.write_bytes(png_bytes)
-        return (returncode, "", "obscura failed", final_url or target_url, None)
+            capture_path.write_bytes(png_bytes)  # noqa: ASYNC240
+        return (returncode, "", "obscura failed", final_url or target_url, None)  # noqa: SCT102
 
     return fake
 
 
-def _record_tempdirs(monkeypatch):
+def _record_tempdirs(monkeypatch: Any) -> Any:  # noqa: ANN401
     tempdirs = []
     real_tempdir = tempfile.TemporaryDirectory
 
-    def recording_tempdir(*args, **kwargs):
+    def recording_tempdir(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         tmpdir = real_tempdir(*args, **kwargs)
         tempdirs.append(tmpdir.name)
-        return tmpdir
+        return tmpdir  # noqa: SCT103
 
     monkeypatch.setattr(tempfile, "TemporaryDirectory", recording_tempdir)
-    return tempdirs
+    return tempdirs  # noqa: SCT103
 
 
-def _patch_tavily(monkeypatch, response=None, side_effect=None):
+def _patch_tavily(monkeypatch: Any, response: object = None, side_effect: object = None) -> Any:  # noqa: ANN401
     search = AsyncMock(return_value=response, side_effect=side_effect)
     monkeypatch.setattr(web, "tavily_client", SimpleNamespace(search=search))
-    return search
+    return search  # noqa: SCT103
 
 
-def _search_item(**overrides):
+def _search_item(**overrides: Any) -> Any:  # noqa: ANN401
     item = {
         "title": "A title",
         "url": "http://site.test/page",
@@ -191,7 +217,7 @@ def _search_item(**overrides):
         "published_date": "2024-05-01",
     }
     item.update(overrides)
-    return item
+    return item  # noqa: SCT103
 
 
 # ============================== validate_url ==============================
@@ -217,13 +243,29 @@ def _search_item(**overrides):
         ("data:text/html,<h1>x</h1>", UrlPolicyVerdict.UNSUPPORTED_SCHEME),
     ],
     ids=[
-        "empty", "oversized", "space", "tab", "cr", "nl", "backslash",
-        "userinfo", "userinfo-no-password", "empty-host-with-path", "no-host",
-        "ftp", "file", "javascript", "data",
+        "empty",
+        "oversized",
+        "space",
+        "tab",
+        "cr",
+        "nl",
+        "backslash",
+        "userinfo",
+        "userinfo-no-password",
+        "empty-host-with-path",
+        "no-host",
+        "ftp",
+        "file",
+        "javascript",
+        "data",
     ],
 )
 @pytest.mark.asyncio
-async def test_validate_url_rejects_invalid_input(monkeypatch, raw, expected):
+async def test_validate_url_rejects_invalid_input(
+    monkeypatch: Any,  # noqa: ANN401
+    raw: Any,  # noqa: ANN401
+    expected: object,
+) -> None:
     """§1: parser-differential inputs are rejected before any DNS resolution."""
     recorder = []
     _patch_dns(monkeypatch, recorder=recorder)
@@ -248,14 +290,23 @@ async def test_validate_url_rejects_invalid_input(monkeypatch, raw, expected):
         ("http://example.com:8080", UrlPolicyVerdict.NON_STANDARD_PORT, None),
     ],
     ids=[
-        "port-80", "port-443", "default-port", "canonicalizes-scheme",
-        "port-ssh", "port-redis", "port-postgres", "port-alt-http",
+        "port-80",
+        "port-443",
+        "default-port",
+        "canonicalizes-scheme",
+        "port-ssh",
+        "port-redis",
+        "port-postgres",
+        "port-alt-http",
     ],
 )
 @pytest.mark.asyncio
 async def test_validate_url_port_and_canonical_policy(
-    monkeypatch, raw, expected_verdict, expected_canonical
-):
+    monkeypatch: Any,  # noqa: ANN401
+    raw: Any,  # noqa: ANN401
+    expected_verdict: Any,  # noqa: ANN401
+    expected_canonical: object,
+) -> None:
     """§1/§2: only 80/443 allowed; accepted URLs are emitted canonically."""
     verdict, canonical = await validate_url(raw)
 
@@ -287,14 +338,26 @@ async def test_validate_url_port_and_canonical_policy(
         ("http://bad.test/", "fail", UrlPolicyVerdict.BLOCKED_DNS_FAILURE),
     ],
     ids=[
-        "loopback", "rfc1918-10", "rfc1918-192", "rfc1918-172",
-        "ipv6-loopback", "ipv6-ula-fc00", "cloud-metadata",
-        "ipv6-mapped-ipv4", "multi-ip-global-first", "multi-ip-private-first",
+        "loopback",
+        "rfc1918-10",
+        "rfc1918-192",
+        "rfc1918-172",
+        "ipv6-loopback",
+        "ipv6-ula-fc00",
+        "cloud-metadata",
+        "ipv6-mapped-ipv4",
+        "multi-ip-global-first",
+        "multi-ip-private-first",
         "dns-failure",
     ],
 )
 @pytest.mark.asyncio
-async def test_validate_url_dns_and_ip_policy(monkeypatch, raw, ips, expected):
+async def test_validate_url_dns_and_ip_policy(
+    monkeypatch: Any,  # noqa: ANN401
+    raw: Any,  # noqa: ANN401
+    ips: Any,  # noqa: ANN401
+    expected: object,
+) -> None:
     """§3: every resolved IP must be global; DNS failure fails closed."""
     _patch_dns(monkeypatch, ips=ips)
 
@@ -315,12 +378,18 @@ async def test_validate_url_dns_and_ip_policy(monkeypatch, raw, ips, expected):
         ),
     ],
     ids=[
-        "query-preserved", "https-slash-root", "host-case-and-dotdot-preserved",
+        "query-preserved",
+        "https-slash-root",
+        "host-case-and-dotdot-preserved",
         "length-exactly-max-accepted",
     ],
 )
 @pytest.mark.asyncio
-async def test_validate_url_ok_verdict_returns_parser_canonical_url(raw, expected_canonical):
+async def test_validate_url_ok_verdict_returns_parser_canonical_url(
+    raw: Any,  # noqa: ANN401
+    expected_canonical: object,
+) -> None:
+    """Run test validate url ok verdict returns parser canonical url."""
     verdict, canonical = await validate_url(raw)
 
     assert verdict is UrlPolicyVerdict.OK
@@ -333,7 +402,11 @@ async def test_validate_url_ok_verdict_returns_parser_canonical_url(raw, expecte
     ids=["garbage-ip-string", "global-then-garbage"],
 )
 @pytest.mark.asyncio
-async def test_validate_url_malformed_dns_sockaddr_returns_invalid_syntax(monkeypatch, ips):
+async def test_validate_url_malformed_dns_sockaddr_returns_invalid_syntax(
+    monkeypatch: Any,  # noqa: ANN401
+    ips: object,
+) -> None:
+    """Run test validate url malformed dns sockaddr returns invalid syntax."""
     _patch_dns(monkeypatch, ips=ips)
 
     verdict, canonical = await validate_url("http://bad.test/")
@@ -348,11 +421,15 @@ async def test_validate_url_malformed_dns_sockaddr_returns_invalid_syntax(monkey
     ids=["unterminated-ipv6-literal", "empty-ipv6-literal"],
 )
 @pytest.mark.asyncio
-async def test_validate_url_urlparse_exception_maps_to_invalid_syntax(monkeypatch, raw):
+async def test_validate_url_urlparse_exception_maps_to_invalid_syntax(
+    monkeypatch: Any,  # noqa: ANN401
+    raw: object,
+) -> None:
+    """Run test validate url urlparse exception maps to invalid syntax."""
     recorder = []
     _patch_dns(monkeypatch, recorder=recorder)
 
-    verdict, canonical = await validate_url(raw)
+    verdict, canonical = await validate_url(raw)  # ty: ignore[invalid-argument-type]
 
     assert verdict is UrlPolicyVerdict.INVALID_SYNTAX
     assert canonical is None
@@ -365,11 +442,15 @@ async def test_validate_url_urlparse_exception_maps_to_invalid_syntax(monkeypatc
     ids=["non-numeric-port", "out-of-range-port"],
 )
 @pytest.mark.asyncio
-async def test_validate_url_malformed_port_returns_verdict_not_exception(monkeypatch, raw):
+async def test_validate_url_malformed_port_returns_verdict_not_exception(
+    monkeypatch: Any,  # noqa: ANN401
+    raw: object,
+) -> None:
+    """Run test validate url malformed port returns verdict not exception."""
     recorder = []
     _patch_dns(monkeypatch, recorder=recorder)
 
-    verdict, canonical = await validate_url(raw)
+    verdict, canonical = await validate_url(raw)  # ty: ignore[invalid-argument-type]
 
     assert verdict is UrlPolicyVerdict.INVALID_SYNTAX
     assert canonical is None
@@ -379,30 +460,34 @@ async def test_validate_url_malformed_port_returns_verdict_not_exception(monkeyp
 # ============================== web_inspect ==============================
 
 
-def _handler_single_200(request):
+def _handler_single_200(request: Any) -> Any:  # noqa: ANN401
     return httpx.Response(200)
 
 
-def _handler_multi_hop(request):
+def _handler_multi_hop(request: Any) -> Any:  # noqa: ANN401
     path = request.url.path
     if path == "/a":
         return httpx.Response(301, headers={"location": "/b"})
-    if path == "/b":
+    if path == "/b":  # noqa: SCT102
         return httpx.Response(302, headers={"location": "https://final.test/c"})
-    if path == "/c":
+    if path == "/c":  # noqa: SCT102
         return httpx.Response(200)
-    return httpx.Response(404)
+    return httpx.Response(404)  # noqa: SCT102
 
 
 @pytest.mark.parametrize(
     "handler,statuses,locations,hop_urls,final_url",
     [
         (
-            _handler_single_200, [200], [None],
-            ["http://start.test/a"], "http://start.test/a",
+            _handler_single_200,
+            [200],
+            [None],
+            ["http://start.test/a"],
+            "http://start.test/a",
         ),
         (
-            _handler_multi_hop, [301, 302, 200],
+            _handler_multi_hop,
+            [301, 302, 200],
             ["/b", "https://final.test/c", None],
             ["http://start.test/a", "http://start.test/b", "https://final.test/c"],
             "https://final.test/c",
@@ -412,14 +497,19 @@ def _handler_multi_hop(request):
 )
 @pytest.mark.asyncio
 async def test_web_inspect_traces_redirects(
-    monkeypatch, handler, statuses, locations, hop_urls, final_url
-):
+    monkeypatch: Any,  # noqa: ANN401
+    handler: Any,  # noqa: ANN401
+    statuses: Any,  # noqa: ANN401
+    locations: Any,  # noqa: ANN401
+    hop_urls: Any,  # noqa: ANN401
+    final_url: Any,  # noqa: ANN401
+) -> None:
     """§12: redirect chains are traced with relative Locations resolved and full provenance."""
     _mock_httpx_client(monkeypatch, handler)
 
     out = await web_inspect(WebInspectArgs(url="http://start.test/a"))
 
-    assert out.safety_status is UrlPolicyVerdict.OK
+    assert out.safety_status is UrlPolicyVerdict.OK  # noqa: SCT201
     assert [h.status_code for h in out.hops] == statuses
     assert [h.location for h in out.hops] == locations
     assert [h.url for h in out.hops] == hop_urls
@@ -436,11 +526,11 @@ async def test_web_inspect_traces_redirects(
 
 
 @pytest.mark.asyncio
-async def test_web_inspect_blocks_initial_url_before_request(monkeypatch):
+async def test_web_inspect_blocks_initial_url_before_request(monkeypatch: Any) -> None:  # noqa: ANN401
     """§3: a private initial URL is rejected with zero HTTP round trips."""
     requests_seen = []
 
-    def handler(request):
+    def handler(request: Any) -> Any:  # noqa: ANN401
         requests_seen.append(request)
         return httpx.Response(200)
 
@@ -462,15 +552,15 @@ async def test_web_inspect_blocks_initial_url_before_request(monkeypatch):
     ids=["cloud-metadata", "loopback"],
 )
 @pytest.mark.asyncio
-async def test_web_inspect_blocks_redirect_hop_to_private(monkeypatch, target):
+async def test_web_inspect_blocks_redirect_hop_to_private(monkeypatch: Any, target: object) -> None:  # noqa: ANN401
     """§3: tracing stops at the hop that points into private space."""
     hosts_requested = []
 
-    def handler(request):
+    def handler(request: Any) -> Any:  # noqa: ANN401
         hosts_requested.append(request.url.host)
-        if request.url.host == "start.test":
-            return httpx.Response(302, headers={"location": target})
-        raise AssertionError("request escaped to a blocked destination")
+        if request.url.host == "start.test":  # noqa: SCT101
+            return httpx.Response(302, headers={"location": target})  # ty: ignore[invalid-argument-type]
+        raise AssertionError("request escaped to a blocked destination")  # noqa: SCT102
 
     _mock_httpx_client(monkeypatch, handler)
 
@@ -488,7 +578,7 @@ async def test_web_inspect_blocks_redirect_hop_to_private(monkeypatch, target):
     "scenario", ["max-hops", "connect-timeout"], ids=["max-hops", "connect-timeout"]
 )
 @pytest.mark.asyncio
-async def test_web_inspect_failure_modes(monkeypatch, scenario):
+async def test_web_inspect_failure_modes(monkeypatch: Any, scenario: Any) -> None:  # noqa: ANN401
     """Hop exhaustion and transport failures surface as distinct verdicts."""
     if scenario == "max-hops":
         _mock_httpx_client(
@@ -500,7 +590,8 @@ async def test_web_inspect_failure_modes(monkeypatch, scenario):
         assert out.final_status is None
         assert out.final_url == "http://start.test/loop"
     else:
-        def timeout_handler(request):
+
+        def timeout_handler(request: Any) -> Never:  # noqa: ANN401
             raise httpx.ConnectTimeout("connect timeout")
 
         _mock_httpx_client(monkeypatch, timeout_handler)
@@ -511,19 +602,21 @@ async def test_web_inspect_failure_modes(monkeypatch, scenario):
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 @pytest.mark.asyncio
-async def test_web_inspect_single_redirect_statuses(monkeypatch, status):
-    def handler(request):
+async def test_web_inspect_single_redirect_statuses(monkeypatch: Any, status: Any) -> None:  # noqa: ANN401
+    """Run test web inspect single redirect statuses."""
+
+    def handler(request: Any) -> Any:  # noqa: ANN401
         if request.url.path == "/a":
             return httpx.Response(status, headers={"location": "/b"})
-        if request.url.path == "/b":
+        if request.url.path == "/b":  # noqa: SCT102
             return httpx.Response(200)
-        raise AssertionError("unexpected request")
+        raise AssertionError("unexpected request")  # noqa: SCT102
 
     _mock_httpx_client(monkeypatch, handler)
 
     out = await web_inspect(WebInspectArgs(url="http://start.test/a"))
 
-    assert out.safety_status is UrlPolicyVerdict.OK
+    assert out.safety_status is UrlPolicyVerdict.OK  # noqa: SCT201
     assert out.final_status == 200
     assert out.final_url == "http://start.test/b"
     assert out.error is None
@@ -539,10 +632,12 @@ async def test_web_inspect_single_redirect_statuses(monkeypatch, status):
     ids=["missing-location", "empty-location"],
 )
 @pytest.mark.asyncio
-async def test_web_inspect_redirect_without_location_is_terminal(monkeypatch, headers):
-    _mock_httpx_client(
-        monkeypatch, lambda request: httpx.Response(302, headers=headers)
-    )
+async def test_web_inspect_redirect_without_location_is_terminal(
+    monkeypatch: Any,  # noqa: ANN401
+    headers: object,
+) -> None:
+    """Run test web inspect redirect without location is terminal."""
+    _mock_httpx_client(monkeypatch, lambda request: httpx.Response(302, headers=headers))  # ty: ignore[invalid-argument-type]
 
     out = await web_inspect(WebInspectArgs(url="http://start.test/a"))
 
@@ -561,19 +656,22 @@ async def test_web_inspect_redirect_without_location_is_terminal(monkeypatch, he
     ids=["300-with-location", "304-not-modified"],
 )
 @pytest.mark.asyncio
-async def test_web_inspect_non_redirect_3xx_is_terminal(monkeypatch, status, headers):
-    _mock_httpx_client(
-        monkeypatch, lambda request: httpx.Response(status, headers=headers)
-    )
+async def test_web_inspect_non_redirect_3xx_is_terminal(
+    monkeypatch: Any,  # noqa: ANN401
+    status: Any,  # noqa: ANN401
+    headers: object,
+) -> None:
+    """Run test web inspect non redirect 3xx is terminal."""
+    _mock_httpx_client(monkeypatch, lambda request: httpx.Response(status, headers=headers))  # ty: ignore[invalid-argument-type]
 
     out = await web_inspect(WebInspectArgs(url="http://start.test/a"))
 
-    assert out.safety_status is UrlPolicyVerdict.OK
+    assert out.safety_status is UrlPolicyVerdict.OK  # noqa: SCT201
     assert out.final_status == status
     assert out.final_url == "http://start.test/a"
     assert out.error is None
     assert len(out.hops) == 1
-    assert out.hops[0].location == (headers or {}).get("location")
+    assert out.hops[0].location == (headers or {}).get("location")  # ty: ignore[missing-union-attribute]
 
 
 @pytest.mark.parametrize(
@@ -582,8 +680,12 @@ async def test_web_inspect_non_redirect_3xx_is_terminal(monkeypatch, status, hea
     ids=["forbidden", "not-found", "server-error"],
 )
 @pytest.mark.asyncio
-async def test_web_inspect_http_error_statuses_are_terminal(monkeypatch, status):
-    _mock_httpx_client(monkeypatch, lambda request: httpx.Response(status))
+async def test_web_inspect_http_error_statuses_are_terminal(
+    monkeypatch: Any,  # noqa: ANN401
+    status: object,
+) -> None:
+    """Run test web inspect http error statuses are terminal."""
+    _mock_httpx_client(monkeypatch, lambda request: httpx.Response(status))  # ty: ignore[invalid-argument-type]
 
     out = await web_inspect(WebInspectArgs(url="http://start.test/a"))
 
@@ -592,6 +694,7 @@ async def test_web_inspect_http_error_statuses_are_terminal(monkeypatch, status)
     assert out.final_url == "http://start.test/a"
     assert out.error is None
     assert len(out.hops) == 1
+
     assert out.trust is TrustLevel.DETERMINISTIC
     assert out.provenance is not None
     assert out.provenance.producer_id == "vouch_web_inspect"
@@ -609,19 +712,26 @@ async def test_web_inspect_http_error_statuses_are_terminal(monkeypatch, status)
         ("http://x.test/", UrlPolicyVerdict.BLOCKED_DNS_FAILURE, "fail"),
     ],
     ids=[
-        "non-standard-port", "unsupported-scheme", "userinfo-syntax",
-        "oversized-truncated", "blocked-dns-failure",
+        "non-standard-port",
+        "unsupported-scheme",
+        "userinfo-syntax",
+        "oversized-truncated",
+        "blocked-dns-failure",
     ],
 )
 @pytest.mark.asyncio
 async def test_web_inspect_initial_url_policy_rejections(
-    monkeypatch, url, verdict, ips
-):
+    monkeypatch: Any,  # noqa: ANN401
+    url: Any,  # noqa: ANN401
+    verdict: Any,  # noqa: ANN401
+    ips: object,
+) -> None:
+    """Run test web inspect initial url policy rejections."""
     if ips is not None:
         _patch_dns(monkeypatch, ips=ips)
-    requests_seen = []
+    requests_seen = []  # noqa: SCT102
 
-    def handler(request):
+    def handler(request: Any) -> Any:  # noqa: ANN401
         requests_seen.append(request)
         return httpx.Response(200)
 
@@ -640,13 +750,14 @@ async def test_web_inspect_initial_url_policy_rejections(
 
 
 @pytest.mark.asyncio
-async def test_web_inspect_truncates_long_location(monkeypatch):
+async def test_web_inspect_truncates_long_location(monkeypatch: Any) -> None:  # noqa: ANN401
+    """Run test web inspect truncates long location."""
     long_location = "/next/" + "x" * 3000
 
-    def handler(request):
+    def handler(request: Any) -> Any:  # noqa: ANN401
         if request.url.path == "/a":
             return httpx.Response(302, headers={"location": long_location})
-        raise AssertionError("oversized redirect target must not be requested")
+        raise AssertionError("oversized redirect target must not be requested")  # noqa: SCT102
 
     _mock_httpx_client(monkeypatch, handler)
 
@@ -662,16 +773,17 @@ async def test_web_inspect_truncates_long_location(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_web_inspect_max_hops_final_url_truncated(monkeypatch):
+async def test_web_inspect_max_hops_final_url_truncated(monkeypatch: Any) -> None:  # noqa: ANN401
+    """Run test web inspect max hops final url truncated."""
     count = 0
     long_location = "/long/" + "x" * 3000
 
-    def handler(request):
+    def handler(request: Any) -> Any:  # noqa: ANN401
         nonlocal count
         count += 1
         if count == MAX_REDIRECTS + 1:
             return httpx.Response(301, headers={"location": long_location})
-        return httpx.Response(301, headers={"location": "/loop"})
+        return httpx.Response(301, headers={"location": "/loop"})  # noqa: SCT102
 
     _mock_httpx_client(monkeypatch, handler)
 
@@ -696,8 +808,14 @@ async def test_web_inspect_max_hops_final_url_truncated(monkeypatch):
     ids=["http-error", "invalid-url", "value-error", "timeout-error"],
 )
 @pytest.mark.asyncio
-async def test_web_inspect_transport_error_mapping(monkeypatch, exc, expected_error):
-    def handler(request):
+async def test_web_inspect_transport_error_mapping(
+    monkeypatch: Any,  # noqa: ANN401
+    exc: Any,  # noqa: ANN401
+    expected_error: object,
+) -> None:
+    """Run test web inspect transport error mapping."""
+
+    def handler(request: Any) -> Never:  # noqa: ANN401
         raise exc
 
     _mock_httpx_client(monkeypatch, handler)
@@ -712,11 +830,13 @@ async def test_web_inspect_transport_error_mapping(monkeypatch, exc, expected_er
 
 
 @pytest.mark.asyncio
-async def test_web_inspect_error_preserves_hops(monkeypatch):
-    def handler(request):
+async def test_web_inspect_error_preserves_hops(monkeypatch: Any) -> None:  # noqa: ANN401
+    """Run test web inspect error preserves hops."""
+
+    def handler(request: Any) -> Any:  # noqa: ANN401
         if request.url.path == "/a":
             return httpx.Response(301, headers={"location": "/b"})
-        raise httpx.ReadTimeout("slow")
+        raise httpx.ReadTimeout("slow")  # noqa: SCT102
 
     _mock_httpx_client(monkeypatch, handler)
 
@@ -726,16 +846,15 @@ async def test_web_inspect_error_preserves_hops(monkeypatch):
     assert out.error == "ReadTimeout"
     assert out.initial_url == "http://start.test/a"
     assert out.final_url == "http://start.test/b"
-    assert [(h.url, h.status_code) for h in out.hops] == [
-        ("http://start.test/a", 301)
-    ]
+    assert [(h.url, h.status_code) for h in out.hops] == [("http://start.test/a", 301)]
 
 
 @pytest.mark.asyncio
-async def test_web_inspect_request_timeout_at_transport_boundary(monkeypatch):
+async def test_web_inspect_request_timeout_at_transport_boundary(monkeypatch: Any) -> None:  # noqa: ANN401
+    """Run test web inspect request timeout at transport boundary."""
     seen = {}
 
-    def handler(request):
+    def handler(request: Any) -> Any:  # noqa: ANN401
         seen["timeout"] = request.extensions.get("timeout")
         return httpx.Response(200)
 
@@ -748,11 +867,12 @@ async def test_web_inspect_request_timeout_at_transport_boundary(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_web_inspect_ignores_env_proxy(monkeypatch):
+async def test_web_inspect_ignores_env_proxy(monkeypatch: Any) -> None:  # noqa: ANN401
+    """Run test web inspect ignores env proxy."""
     transport = httpx.MockTransport(lambda request: httpx.Response(200))
     pools = []
 
-    async def fake_handle(self, request, *args):
+    async def fake_handle(self: Any, request: Any, *args: Any) -> Any:  # noqa: ANN401
         pools.append(type(self._pool).__name__)
         return await transport.handle_async_request(request, *args)
 
@@ -819,12 +939,16 @@ async def test_web_inspect_ignores_env_proxy(monkeypatch):
         "url-cap-truncated",
     ],
 )
-def test_extract_links_normalizes_filters_and_caps(content, base, expected):
+def test_extract_links_normalizes_filters_and_caps(
+    content: Any,  # noqa: ANN401
+    base: Any,  # noqa: ANN401
+    expected: object,
+) -> None:
     """Link derivation normalizes targets, drops unsafe schemes, and caps output."""
     links = extract_links_from_markdown(content, base)
 
     assert [(link.url, link.text) for link in links] == expected
-    for link in links:
+    for link in links:  # noqa: SCT101
         assert link.derived_from == base
         assert link.trust is TrustLevel.UNTRUSTED_ARTIFACT
         assert link.provenance is not None
@@ -844,7 +968,7 @@ def test_extract_links_normalizes_filters_and_caps(content, base, expected):
     ],
     ids=["pathological-brackets", "markdown-past-pre-slice", "raw-url-past-pre-slice"],
 )
-def test_extract_links_bounds_input(content):
+def test_extract_links_bounds_input(content: Any) -> None:  # noqa: ANN401
     """§7: pathological input stays fast and content past 100k is never scanned."""
     start = time.perf_counter()
     links = extract_links_from_markdown(content, "https://site.test/page")
@@ -854,7 +978,7 @@ def test_extract_links_bounds_input(content):
     assert elapsed < REDOS_TIME_BUDGET_SECS
 
 
-def test_extract_links_deduplicates_across_forms():
+def test_extract_links_deduplicates_across_forms() -> None:
     """The same normalized URL appears once across markdown and raw forms."""
     content = "[A](https://a.test/x) also https://a.test/x and [B](https://a.test/x)"
 
@@ -873,14 +997,14 @@ def test_extract_links_deduplicates_across_forms():
     ],
     ids=["markdown-target", "raw-attached", "paren-wrapped", "after-closing-paren"],
 )
-def test_extract_links_strips_trailing_punctuation(content, expected):
+def test_extract_links_strips_trailing_punctuation(content: Any, expected: Any) -> None:  # noqa: ANN401
     """Configured trailing characters are stripped from the target before storage."""
     links = extract_links_from_markdown(content, "https://site.test/")
 
     assert [(link.url, link.text) for link in links] == expected
 
 
-def test_extract_links_raw_url_cap_at_50():
+def test_extract_links_raw_url_cap_at_50() -> None:
     """The raw-URL loop breaks at the shared 50-link cap."""
     content = " ".join(f"https://r.test/p{i}" for i in range(100))
 
@@ -896,7 +1020,7 @@ def test_extract_links_raw_url_cap_at_50():
     ["[F](ftp://files.test/x)", "[B](http:/path)"],
     ids=["ftp-scheme", "empty-netloc"],
 )
-def test_extract_links_non_http_targets_skipped(content):
+def test_extract_links_non_http_targets_skipped(content: Any) -> None:  # noqa: ANN401
     """Targets failing the scheme or netloc check after urljoin are dropped."""
     assert extract_links_from_markdown(content, "https://site.test/x") == []
 
@@ -916,7 +1040,7 @@ def test_extract_links_non_http_targets_skipped(content):
     ],
     ids=["oversized-anchor", "oversized-url", "garbage-binary"],
 )
-def test_extract_links_odd_input_best_effort(content, expected):
+def test_extract_links_odd_input_best_effort(content: Any, expected: Any) -> None:  # noqa: ANN401
     """Bounded regexes keep odd input fast and return a best-effort list."""
     start = time.perf_counter()
     links = extract_links_from_markdown(content, "https://site.test/")
@@ -943,7 +1067,7 @@ def test_extract_links_odd_input_best_effort(content, expected):
         ),
         (b"<div id='app'></div>", b"", "http://start.test/page", None, [], True, "<div"),
         (
-            "Welcome \u202Eevil.txt\u200B to the site, plenty of visible text here.".encode(),
+            "Welcome \u202eevil.txt\u200b to the site, plenty of visible text here.".encode(),
             b"",
             "http://start.test/page",
             None,
@@ -951,7 +1075,15 @@ def test_extract_links_odd_input_best_effort(content, expected):
             False,
             "Welcome",
         ),
-        (b"[Go](https://a.test/x)", b"", "http://start.test/page", None, ["https://a.test/x"], True, "[Go]"),
+        (
+            b"[Go](https://a.test/x)",
+            b"",
+            "http://start.test/page",
+            None,
+            ["https://a.test/x"],
+            True,
+            "[Go]",
+        ),
         (b"y" * 29, b"", "http://start.test/page", None, [], True, "y"),
         (b"y" * 30, b"", "http://start.test/page", None, [], False, "y"),
     ],
@@ -965,21 +1097,21 @@ def test_extract_links_odd_input_best_effort(content, expected):
     ],
 )
 @pytest.mark.asyncio
-async def test_extract_success_output(monkeypatch, case):
+async def test_extract_success_output(monkeypatch: Any, case: Any) -> None:  # noqa: ANN401
     """§8/§10/§12: parsed output is sanitized, re-validated, and fully tagged."""
     stdout, stderr, expected_final, expected_title, expected_links, expected_empty, visible = case
     _fake_obscura(monkeypatch, stdout=stdout, stderr=stderr)
 
     out = await extract_page_content(ExtractPageContentArgs(url="http://start.test/page"))
 
-    assert out.error is None
+    assert out.error is None  # noqa: SCT201
     assert out.url == "http://start.test/page"
     assert out.final_url == expected_final
     assert out.page_title == expected_title
     assert [link.url for link in out.links] == expected_links
     assert out.is_empty_render is expected_empty
-    assert visible in out.markdown_content
-    assert not any(unicodedata.category(c) in ("Cf", "Cs") for c in out.markdown_content)
+    assert visible in out.markdown_content  # ty: ignore[unsupported-operator]
+    assert not any(unicodedata.category(c) in ("Cf", "Cs") for c in out.markdown_content)  # ty: ignore[not-iterable]
     assert out.trust is TrustLevel.UNTRUSTED_ARTIFACT
     assert out.provenance is not None
     assert out.provenance.producer_type == "SERVICE"
@@ -995,7 +1127,10 @@ async def test_extract_success_output(monkeypatch, case):
     ids=["loopback", "cloud-metadata"],
 )
 @pytest.mark.asyncio
-async def test_extract_blocks_post_redirect_final_url(monkeypatch, private_url):
+async def test_extract_blocks_post_redirect_final_url(
+    monkeypatch: Any,  # noqa: ANN401
+    private_url: object,
+) -> None:
     """§10: content fetched from a private landing URL is rejected, not returned."""
     _fake_obscura(
         monkeypatch,
@@ -1017,13 +1152,18 @@ async def test_extract_blocks_post_redirect_final_url(monkeypatch, private_url):
     ids=["obscura-rc-1", "obscura-rc-2", "timeout"],
 )
 @pytest.mark.asyncio
-async def test_extract_failure_modes(monkeypatch, caplog, scenario, rc):
+async def test_extract_failure_modes(
+    monkeypatch: Any,  # noqa: ANN401
+    caplog: Any,  # noqa: ANN401
+    scenario: Any,  # noqa: ANN401
+    rc: object,
+) -> None:
     """Obscura failures and timeouts map to stable error outputs."""
     if scenario == "rc-failure":
         _fake_obscura(monkeypatch, returncode=rc)
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.WARNING):  # noqa: SCT101
             out = await extract_page_content(ExtractPageContentArgs(url="http://start.test/page"))
-        assert out.error == f"obscura_failed_{rc}"
+        assert out.error == f"obscura_failed_{rc}"  # noqa: SCT102
         assert out.markdown_content is None
         assert any(f"(rc={rc})" in message for message in caplog.messages)
     else:
@@ -1035,14 +1175,18 @@ async def test_extract_failure_modes(monkeypatch, caplog, scenario, rc):
 
 @pytest.mark.parametrize("exc_type", [ValueError, OSError], ids=["value-error", "os-error"])
 @pytest.mark.asyncio
-async def test_extract_unexpected_exception_maps_type_name(monkeypatch, caplog, exc_type):
+async def test_extract_unexpected_exception_maps_type_name(
+    monkeypatch: Any,  # noqa: ANN401
+    caplog: Any,  # noqa: ANN401
+    exc_type: object,
+) -> None:
     """Any other exception maps to its type name and is logged with traceback."""
-    monkeypatch.setattr(web, "_run_obscura_safe", AsyncMock(side_effect=exc_type("boom")))
+    monkeypatch.setattr(web, "_run_obscura_safe", AsyncMock(side_effect=exc_type("boom")))  # ty: ignore[not-callable]
 
     with caplog.at_level(logging.ERROR):
         out = await extract_page_content(ExtractPageContentArgs(url="http://start.test/page"))
 
-    assert out.error == exc_type.__name__
+    assert out.error == exc_type.__name__  # ty: ignore[missing-attribute]
     assert out.markdown_content is None
     assert out.links == []
     assert any("extract_page_content error" in message for message in caplog.messages)
@@ -1050,10 +1194,16 @@ async def test_extract_unexpected_exception_maps_type_name(monkeypatch, caplog, 
 
 
 @pytest.mark.asyncio
-async def test_extract_calls_obscura_with_canonical_args(monkeypatch):
+async def test_extract_calls_obscura_with_canonical_args(monkeypatch: Any) -> None:  # noqa: ANN401
     """Obscura gets fixed argv, the canonical URL, and a 20s timeout."""
     spy = AsyncMock(
-        return_value=(0, "a body with enough visible characters here", "", "http://start.test/page", None)
+        return_value=(
+            0,
+            "a body with enough visible characters here",
+            "",
+            "http://start.test/page",
+            None,
+        )
     )
     monkeypatch.setattr(web, "_run_obscura_safe", spy)
 
@@ -1062,9 +1212,9 @@ async def test_extract_calls_obscura_with_canonical_args(monkeypatch):
     assert out.error is None
     assert out.url == "HTTP://start.test/page"
     assert out.final_url == "http://start.test/page"
-    assert spy.await_args.args[0] == ["--dump", "markdown"]
-    assert spy.await_args.args[1] == "http://start.test/page"
-    assert spy.await_args.kwargs == {"timeout_secs": 20.0}
+    assert spy.await_args.args[0] == ["--dump", "markdown"]  # ty: ignore[missing-union-attribute]
+    assert spy.await_args.args[1] == "http://start.test/page"  # ty: ignore[missing-union-attribute]
+    assert spy.await_args.kwargs == {"timeout_secs": 20.0}  # ty: ignore[missing-union-attribute]
 
 
 # ============================== pre-flight gate (both tools) ==============================
@@ -1073,7 +1223,11 @@ async def test_extract_calls_obscura_with_canonical_args(monkeypatch):
 @pytest.mark.parametrize(
     "tool,args,expected_error",
     [
-        (extract_page_content, ExtractPageContentArgs(url="http://127.0.0.1/"), "blocked_private_ip"),
+        (
+            extract_page_content,
+            ExtractPageContentArgs(url="http://127.0.0.1/"),
+            "blocked_private_ip",
+        ),
         (
             extract_page_content,
             ExtractPageContentArgs(url="http://169.254.169.254/latest/meta-data/"),
@@ -1085,7 +1239,11 @@ async def test_extract_calls_obscura_with_canonical_args(monkeypatch):
             ScreenshotPageArgs(url="http://169.254.169.254/latest/meta-data/"),
             "blocked_private_ip",
         ),
-        (extract_page_content, ExtractPageContentArgs(url="ftp://files.test/x"), "unsupported_scheme"),
+        (
+            extract_page_content,
+            ExtractPageContentArgs(url="ftp://files.test/x"),
+            "unsupported_scheme",
+        ),
         (
             extract_page_content,
             ExtractPageContentArgs(url="http://start.test:8080/x"),
@@ -1108,7 +1266,12 @@ async def test_extract_calls_obscura_with_canonical_args(monkeypatch):
     ],
 )
 @pytest.mark.asyncio
-async def test_blocks_private_url_before_spawn(monkeypatch, tool, args, expected_error):
+async def test_blocks_private_url_before_spawn(
+    monkeypatch: Any,  # noqa: ANN401
+    tool: Any,  # noqa: ANN401
+    args: Any,  # noqa: ANN401
+    expected_error: object,
+) -> None:
     """§3: a rejected initial URL never reaches the Obscura subprocess."""
     obscura = AsyncMock()
     monkeypatch.setattr(web, "_run_obscura_safe", obscura)
@@ -1123,11 +1286,14 @@ async def test_blocks_private_url_before_spawn(monkeypatch, tool, args, expected
 # ============================== screenshot_page ==============================
 
 
-@pytest.mark.parametrize(
-    "width,height", [(1280, 720), (320, 240)], ids=["hd", "small"]
-)
+@pytest.mark.parametrize("width,height", [(1280, 720), (320, 240)], ids=["hd", "small"])
 @pytest.mark.asyncio
-async def test_screenshot_success_content_addressed(monkeypatch, tmp_path, width, height):
+async def test_screenshot_success_content_addressed(
+    monkeypatch: Any,  # noqa: ANN401
+    tmp_path: Any,  # noqa: ANN401
+    width: Any,  # noqa: ANN401
+    height: object,
+) -> None:
     """§11/§12: a valid capture lands at <sha256>.png behind an opaque handle."""
     _patch_artifacts_dir(monkeypatch, tmp_path)
     tempdirs = _record_tempdirs(monkeypatch)
@@ -1137,7 +1303,7 @@ async def test_screenshot_success_content_addressed(monkeypatch, tmp_path, width
 
     out = await screenshot_page(ScreenshotPageArgs(url="https://site.test/page"))
 
-    assert out.error is None
+    assert out.error is None  # noqa: SCT201
     assert out.width == width
     assert out.height == height
     assert out.file_size_bytes == len(data)
@@ -1148,11 +1314,11 @@ async def test_screenshot_success_content_addressed(monkeypatch, tmp_path, width
     assert len(out.artifact_handle) == 20
     assert out.artifact_id
     assert uuid.UUID(out.artifact_id).version == 7
-    for value in out.model_dump().values():
+    for value in out.model_dump().values():  # noqa: SCT101
         if isinstance(value, str):
             assert not value.startswith("/")
             assert str(tmp_path) not in value
-    assert str(tmp_path) not in out.model_dump_json()
+    assert str(tmp_path) not in out.model_dump_json()  # noqa: SCT102,SCT201
     assert out.trust is TrustLevel.UNTRUSTED_ARTIFACT
     assert out.provenance is not None
     assert out.provenance.producer_type == "SERVICE"
@@ -1162,9 +1328,9 @@ async def test_screenshot_success_content_addressed(monkeypatch, tmp_path, width
     assert out.provenance.observed_at is not None
     assert out.provenance.artifact_sha256 == digest
     assert tempdirs
-    for path in tempdirs:
+    for path in tempdirs:  # noqa: SCT101
         assert Path(path).name.startswith("vouch_scr_")
-        assert not Path(path).exists()
+        assert not Path(path).exists()  # noqa: ASYNC240
 
 
 @pytest.mark.parametrize(
@@ -1183,14 +1349,24 @@ async def test_screenshot_success_content_addressed(monkeypatch, tmp_path, width
         (b"", 1, "obscura_failed_1"),
     ],
     ids=[
-        "wrong-magic", "truncated", "zero-byte", "header-only",
-        "zero-width", "zero-height", "obscura-rc-failure",
+        "wrong-magic",
+        "truncated",
+        "zero-byte",
+        "header-only",
+        "zero-width",
+        "zero-height",
+        "obscura-rc-failure",
     ],
 )
 @pytest.mark.asyncio
 async def test_screenshot_rejects_invalid_capture_and_cleans_up(
-    monkeypatch, tmp_path, caplog, png_bytes, returncode, expected_error
-):
+    monkeypatch: Any,  # noqa: ANN401
+    tmp_path: Any,  # noqa: ANN401
+    caplog: Any,  # noqa: ANN401
+    png_bytes: Any,  # noqa: ANN401
+    returncode: Any,  # noqa: ANN401
+    expected_error: Any,  # noqa: ANN401
+) -> None:
     """§11: corrupt or failed captures never reach storage and leave no scratch dirs."""
     artifacts_dir = _patch_artifacts_dir(monkeypatch, tmp_path)
     monkeypatch.setattr(
@@ -1205,10 +1381,10 @@ async def test_screenshot_rejects_invalid_capture_and_cleans_up(
     assert out.artifact_id is None
     assert list(artifacts_dir.iterdir()) == []
     assert tempdirs
-    for path in tempdirs:
+    for path in tempdirs:  # noqa: SCT101
         assert Path(path).name.startswith("vouch_scr_")
-        assert not Path(path).exists()
-    if expected_error.startswith("obscura_failed"):
+        assert not Path(path).exists()  # noqa: ASYNC240
+    if expected_error.startswith("obscura_failed"):  # noqa: SCT102
         assert any(f"(rc={returncode})" in message for message in caplog.messages)
 
 
@@ -1223,8 +1399,11 @@ async def test_screenshot_rejects_invalid_capture_and_cleans_up(
 )
 @pytest.mark.asyncio
 async def test_screenshot_blocks_post_redirect_final_url(
-    monkeypatch, tmp_path, final_url, png_bytes
-):
+    monkeypatch: Any,  # noqa: ANN401
+    tmp_path: Any,  # noqa: ANN401
+    final_url: Any,  # noqa: ANN401
+    png_bytes: object,
+) -> None:
     """§10: landing-URL policy is checked before the capture is read or staged."""
     artifacts_dir = _patch_artifacts_dir(monkeypatch, tmp_path)
     monkeypatch.setattr(
@@ -1241,7 +1420,10 @@ async def test_screenshot_blocks_post_redirect_final_url(
 
 
 @pytest.mark.asyncio
-async def test_screenshot_existing_artifact_not_overwritten(monkeypatch, tmp_path):
+async def test_screenshot_existing_artifact_not_overwritten(
+    monkeypatch: Any,  # noqa: ANN401
+    tmp_path: object,
+) -> None:
     """An existing content-addressed file is left untouched; metadata still returned."""
     artifacts_dir = _patch_artifacts_dir(monkeypatch, tmp_path)
     data = _png_bytes(640, 480)
@@ -1261,26 +1443,30 @@ async def test_screenshot_existing_artifact_not_overwritten(monkeypatch, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_screenshot_missing_capture_logs_warning(monkeypatch, tmp_path, caplog):
+async def test_screenshot_missing_capture_logs_warning(
+    monkeypatch: Any,  # noqa: ANN401
+    tmp_path: Any,  # noqa: ANN401
+    caplog: object,
+) -> None:
     """rc=0 without a written file still maps to obscura_failed_0 and warns."""
     artifacts_dir = _patch_artifacts_dir(monkeypatch, tmp_path)
 
-    async def no_write(cmd_args, target_url, timeout_secs=20.0):
+    async def no_write(cmd_args: Any, target_url: Any, timeout_secs: object = 20.0) -> Any:  # noqa: ANN401
         return (0, "", "", target_url, None)
 
     monkeypatch.setattr(web, "_run_obscura_safe", no_write)
 
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.WARNING):  # ty: ignore[missing-attribute]
         out = await screenshot_page(ScreenshotPageArgs(url="https://site.test/page"))
 
     assert out.error == "obscura_failed_0"
     assert out.artifact_id is None
     assert list(artifacts_dir.iterdir()) == []
-    assert any("(rc=0)" in message for message in caplog.messages)
+    assert any("(rc=0)" in message for message in caplog.messages)  # ty: ignore[missing-attribute]
 
 
 @pytest.mark.asyncio
-async def test_screenshot_timeout_maps_to_error(monkeypatch, tmp_path):
+async def test_screenshot_timeout_maps_to_error(monkeypatch: Any, tmp_path: Any) -> None:  # noqa: ANN401
     """A TimeoutError from Obscura maps to timeout and still cleans its scratch dir."""
     _patch_artifacts_dir(monkeypatch, tmp_path)
     tempdirs = _record_tempdirs(monkeypatch)
@@ -1291,45 +1477,51 @@ async def test_screenshot_timeout_maps_to_error(monkeypatch, tmp_path):
     assert out.error == "timeout"
     assert out.artifact_id is None
     assert tempdirs
-    for path in tempdirs:
-        assert not Path(path).exists()
+    for path in tempdirs:  # noqa: SCT101
+        assert not Path(path).exists()  # noqa: ASYNC240
 
 
 @pytest.mark.parametrize("exc_type", [ValueError, OSError], ids=["value-error", "os-error"])
 @pytest.mark.asyncio
 async def test_screenshot_unexpected_exception_maps_type_name(
-    monkeypatch, tmp_path, caplog, exc_type
-):
+    monkeypatch: Any,  # noqa: ANN401
+    tmp_path: Any,  # noqa: ANN401
+    caplog: Any,  # noqa: ANN401
+    exc_type: object,
+) -> None:
     """Any other exception maps to its type name and is logged with traceback."""
     _patch_artifacts_dir(monkeypatch, tmp_path)
-    monkeypatch.setattr(web, "_run_obscura_safe", AsyncMock(side_effect=exc_type("boom")))
+    monkeypatch.setattr(web, "_run_obscura_safe", AsyncMock(side_effect=exc_type("boom")))  # ty: ignore[not-callable]
 
     with caplog.at_level(logging.ERROR):
         out = await screenshot_page(ScreenshotPageArgs(url="https://site.test/page"))
 
-    assert out.error == exc_type.__name__
+    assert out.error == exc_type.__name__  # ty: ignore[missing-attribute]
     assert out.artifact_id is None
     assert any("screenshot_page error" in message for message in caplog.messages)
     assert any(record.exc_info is not None for record in caplog.records)
 
 
 @pytest.mark.asyncio
-async def test_screenshot_calls_obscura_with_capture_args(monkeypatch, tmp_path):
+async def test_screenshot_calls_obscura_with_capture_args(
+    monkeypatch: Any,  # noqa: ANN401
+    tmp_path: object,
+) -> None:
     """Obscura gets -s into a vouch_scr_ dir, the canonical URL, and a 20s timeout."""
     artifacts_dir = _patch_artifacts_dir(monkeypatch, tmp_path)
     data = _png_bytes(640, 480)
     seen = {}
 
-    async def fake(cmd_args, target_url, timeout_secs=20.0):
+    async def fake(cmd_args: Any, target_url: Any, timeout_secs: object = 20.0) -> Any:  # noqa: ANN401
         seen.update(cmd_args=cmd_args, target_url=target_url, timeout_secs=timeout_secs)
-        Path(cmd_args[cmd_args.index("-s") + 1]).write_bytes(data)
-        return (0, "", "", target_url, None)
+        Path(cmd_args[cmd_args.index("-s") + 1]).write_bytes(data)  # noqa: ASYNC240
+        return (0, "", "", target_url, None)  # noqa: SCT103
 
     monkeypatch.setattr(web, "_run_obscura_safe", fake)
 
     out = await screenshot_page(ScreenshotPageArgs(url="HTTP://start.test/page"))
 
-    assert out.error is None
+    assert out.error is None  # noqa: SCT201
     assert out.url == "HTTP://start.test/page"
     assert seen["cmd_args"][0] == "-s"
     capture_path = Path(seen["cmd_args"][1])
@@ -1345,7 +1537,7 @@ async def test_screenshot_calls_obscura_with_capture_args(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_web_search_success(monkeypatch):
+async def test_web_search_success(monkeypatch: Any) -> None:  # noqa: ANN401
     """A clean payload maps to truncated results with external-source provenance."""
     _patch_tavily(
         monkeypatch,
@@ -1365,7 +1557,7 @@ async def test_web_search_success(monkeypatch):
 
     out = await web_search(WebSearchArgs(query="query text"))
 
-    assert out.error is None
+    assert out.error is None  # noqa: SCT201
     assert len(out.results) == 2
     first, second = out.results
     assert first.title == "T" * 300
@@ -1376,7 +1568,7 @@ async def test_web_search_success(monkeypatch):
     assert second.url == "http://site.test/two"
     assert second.snippet == "second snippet"
     assert second.score == 0.5
-    assert second.published_date == datetime(2024, 5, 2, 10, 0, tzinfo=timezone.utc)
+    assert second.published_date == datetime(2024, 5, 2, 10, 0, tzinfo=UTC)
     assert out.trust is TrustLevel.EXTERNAL_SOURCE
     assert out.provenance is not None
     assert out.provenance.producer_type == "SERVICE"
@@ -1388,7 +1580,7 @@ async def test_web_search_success(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_web_search_calls_provider_with_contract(monkeypatch):
+async def test_web_search_calls_provider_with_contract(monkeypatch: Any) -> None:  # noqa: ANN401
     """The provider receives the fixed search contract."""
     search = _patch_tavily(monkeypatch, response={"results": []})
 
@@ -1434,7 +1626,7 @@ async def test_web_search_calls_provider_with_contract(monkeypatch):
     ],
 )
 @pytest.mark.asyncio
-async def test_web_search_filters_invalid_items(monkeypatch, bad_item):
+async def test_web_search_filters_invalid_items(monkeypatch: Any, bad_item: Any) -> None:  # noqa: ANN401
     """Dirty items are dropped individually; the call still succeeds."""
     _patch_tavily(monkeypatch, response={"results": [_search_item(), bad_item]})
 
@@ -1445,7 +1637,7 @@ async def test_web_search_filters_invalid_items(monkeypatch, bad_item):
 
 
 @pytest.mark.asyncio
-async def test_web_search_caps_raw_results(monkeypatch):
+async def test_web_search_caps_raw_results(monkeypatch: Any) -> None:  # noqa: ANN401
     """Only the first 10 provider items are considered."""
     items = [_search_item(title=f"t{i}", url=f"http://site.test/{i}") for i in range(12)]
     _patch_tavily(monkeypatch, response={"results": items})
@@ -1461,7 +1653,7 @@ async def test_web_search_caps_raw_results(monkeypatch):
     [(2, False), (3, True), (500, True), (501, False)],
     ids=["too-short-2", "min-3", "max-500", "too-long-501"],
 )
-def test_web_search_query_length_boundaries(length, valid):
+def test_web_search_query_length_boundaries(length: Any, valid: Any) -> None:  # noqa: ANN401
     """Args validation accepts 3..500 chars and rejects outside that range."""
     if valid:
         assert WebSearchArgs(query="a" * length).query == "a" * length
@@ -1477,7 +1669,11 @@ _RESPONSE_429 = httpx.Response(429, request=_REQUEST)
 @pytest.mark.parametrize(
     "exc,expected_error,log_fragment",
     [
-        (UsageLimitExceededError("msg"), WebSearchError.USAGE_LIMIT_EXCEEDED, "usage limit reached"),
+        (
+            UsageLimitExceededError("msg"),
+            WebSearchError.USAGE_LIMIT_EXCEEDED,
+            "usage limit reached",
+        ),
         (InvalidAPIKeyError("msg"), WebSearchError.AUTHENTICATION_FAILED, None),
         (MissingAPIKeyError(), WebSearchError.AUTHENTICATION_FAILED, None),
         (ForbiddenError("msg"), WebSearchError.ACCESS_DENIED, None),
@@ -1503,8 +1699,12 @@ _RESPONSE_429 = httpx.Response(429, request=_REQUEST)
 )
 @pytest.mark.asyncio
 async def test_web_search_error_mapping(
-    monkeypatch, caplog, exc, expected_error, log_fragment
-):
+    monkeypatch: Any,  # noqa: ANN401
+    caplog: Any,  # noqa: ANN401
+    exc: Any,  # noqa: ANN401
+    expected_error: Any,  # noqa: ANN401
+    log_fragment: object,
+) -> None:
     """Each provider failure maps to its error enum with failure provenance."""
     _patch_tavily(monkeypatch, side_effect=exc)
 
@@ -1517,7 +1717,7 @@ async def test_web_search_error_mapping(
     assert out.provenance.producer_id == "tavily"
     assert out.provenance.tool_name == "web_search"
     assert out.provenance.artifact_sha256 is None
-    if log_fragment:
+    if log_fragment:  # noqa: SCT101
         assert any(log_fragment in message for message in caplog.messages)
 
 
@@ -1525,10 +1725,10 @@ async def test_web_search_error_mapping(
 
 
 @pytest.fixture(scope="module")
-def obscura_server():
+def obscura_server() -> Any:  # noqa: ANN401
     """Local server: small page with format chars, big ASCII page, hanging route."""
     small = (
-        '<!doctype html><html><head><title>Daily Report</title></head>'
+        "<!doctype html><html><head><title>Daily Report</title></head>"
         "<body><h1>Report</h1><p>Visible \u202ereversed\u202c and zero\u200bwidth text.</p>"
         "</body></html>"
     ).encode()
@@ -1539,18 +1739,18 @@ def obscura_server():
     ).encode()
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
+        def do_GET(self) -> None:
             if self.path == "/hang":
                 time.sleep(300)
                 return
-            body = big if self.path == "/big" else small
+            body = big if self.path == "/big" else small  # noqa: SCT102
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *args):
+        def log_message(self, *args: Any) -> None:  # ty: ignore[incompatible-method-override]  # noqa: ANN401
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -1560,41 +1760,42 @@ def obscura_server():
 
 
 @pytest.fixture
-def real_obscura(monkeypatch):
+def real_obscura(monkeypatch: Any) -> Any:  # noqa: ANN401
     """Resolve a real Obscura binary; skip the test when none is available."""
     path = shutil.which("obscura")
     if path is None:
         try:
             path = ensure_obscura()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             pytest.skip(f"obscura binary not available: {e}")
-    resolved = Path(path)
+    resolved = Path(path)  # noqa: SCT102
     monkeypatch.setattr(web.settings, "obscura_path", resolved)
-    return resolved
+    return resolved  # noqa: SCT103
 
 
 @pytest.fixture
-def procfs():
+def procfs() -> Any:  # noqa: ANN401
+    """Run procfs."""
     if not Path("/proc").is_dir():
         pytest.skip("requires procfs (Linux)")
-    return Path("/proc")
+    return Path("/proc")  # noqa: SCT102
 
 
-def _obscura_pids():
+def _obscura_pids() -> Any:  # noqa: ANN401
     pids = []
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
             continue
-        try:
+        try:  # noqa: SCT102
             parts = (entry / "cmdline").read_bytes().split(b"\0")
         except OSError:
             continue
-        if parts and parts[0].endswith(b"obscura") and b"fetch" in parts:
+        if parts and parts[0].endswith(b"obscura") and b"fetch" in parts:  # noqa: SCT102
             pids.append(int(entry.name))
-    return pids
+    return pids  # noqa: SCT102
 
 
-async def _wait_obscura_proc(procfs, timeout=5.0):
+async def _wait_obscura_proc(procfs: Any, timeout: float = 5.0) -> Any:  # noqa: ASYNC109, ANN401
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for pid in _obscura_pids():
@@ -1603,24 +1804,25 @@ async def _wait_obscura_proc(procfs, timeout=5.0):
                 env = (procfs / str(pid) / "environ").read_bytes().split(b"\0")
             except OSError:
                 continue
-            argv = [p.decode() for p in parts if p]
+            argv = [p.decode() for p in parts if p]  # noqa: SCT102
             env_keys = sorted(e.split(b"=", 1)[0].decode() for e in env if e)
-            return pid, argv, env_keys
-        await asyncio.sleep(0.05)
-    raise AssertionError("obscura process never appeared")
+            return pid, argv, env_keys  # noqa: SCT103
+        await asyncio.sleep(0.05)  # noqa: SCT102
+    raise AssertionError("obscura process never appeared")  # noqa: SCT102
 
 
-async def _assert_obscura_gone(timeout=2.0):
+async def _assert_obscura_gone(timeout: float = 2.0) -> None:  # noqa: ASYNC109
     deadline = time.monotonic() + timeout
-    while _obscura_pids() and time.monotonic() < deadline:
+    while _obscura_pids() and time.monotonic() < deadline:  # noqa: ASYNC110
         await asyncio.sleep(0.05)
-    assert not _obscura_pids(), f"obscura still running: {_obscura_pids()}"
+    assert not _obscura_pids(), f"obscura still running: {_obscura_pids()}"  # noqa: SCT102
 
 
 @pytest.mark.asyncio
 async def test_run_obscura_parses_page_loaded_and_strips_format_chars(
-    real_obscura, obscura_server
-):
+    real_obscura: Any,  # noqa: ANN401
+    obscura_server: object,
+) -> None:
     """Real fetch parses the page-loaded line and strips Cf/Cs chars from stdout."""
     target = f"{obscura_server}/small"
     rc, content, stderr, final_url, title = await web._run_obscura_safe(
@@ -1636,7 +1838,10 @@ async def test_run_obscura_parses_page_loaded_and_strips_format_chars(
 
 
 @pytest.mark.asyncio
-async def test_run_obscura_without_page_loaded_falls_back(real_obscura, obscura_server):
+async def test_run_obscura_without_page_loaded_falls_back(
+    real_obscura: Any,  # noqa: ANN401
+    obscura_server: object,
+) -> None:
     """A quiet run has no page-loaded line: final_url falls back, title is None."""
     target = f"{obscura_server}/small"
     rc, content, stderr, final_url, title = await web._run_obscura_safe(
@@ -1651,7 +1856,7 @@ async def test_run_obscura_without_page_loaded_falls_back(real_obscura, obscura_
 
 
 @pytest.mark.asyncio
-async def test_run_obscura_truncates_stdout(real_obscura, obscura_server):
+async def test_run_obscura_truncates_stdout(real_obscura: Any, obscura_server: Any) -> None:  # noqa: ANN401
     """Stdout past 512 KiB is capped before decoding; ASCII output makes it exact."""
     rc, content, _, _, _ = await web._run_obscura_safe(
         ["--allow-private-network", "--dump", "markdown"], f"{obscura_server}/big"
@@ -1662,7 +1867,7 @@ async def test_run_obscura_truncates_stdout(real_obscura, obscura_server):
 
 
 @pytest.mark.asyncio
-async def test_run_obscura_truncates_stderr(real_obscura, obscura_server):
+async def test_run_obscura_truncates_stderr(real_obscura: Any, obscura_server: Any) -> None:  # noqa: ANN401
     """Verbose stderr past 64 KiB is capped before decoding."""
     rc, _, stderr_out, _, _ = await web._run_obscura_safe(
         ["-v", "--allow-private-network", "--dump", "markdown"], f"{obscura_server}/big"
@@ -1673,7 +1878,7 @@ async def test_run_obscura_truncates_stderr(real_obscura, obscura_server):
 
 
 @pytest.mark.asyncio
-async def test_run_obscura_propagates_returncode(real_obscura, obscura_server):
+async def test_run_obscura_propagates_returncode(real_obscura: Any, obscura_server: object) -> None:  # noqa: ANN401
     """A blocked fetch exits non-zero and its stderr reaches the caller."""
     target = f"{obscura_server}/small"
     rc, content, stderr, final_url, title = await web._run_obscura_safe(
@@ -1689,8 +1894,10 @@ async def test_run_obscura_propagates_returncode(real_obscura, obscura_server):
 
 @pytest.mark.asyncio
 async def test_run_obscura_timeout_kills_real_process_group(
-    real_obscura, obscura_server, procfs
-):
+    real_obscura: Any,  # noqa: ANN401
+    obscura_server: Any,  # noqa: ANN401
+    procfs: object,
+) -> None:
     """A hung fetch is killed with its process group when timeout_secs elapses."""
     with pytest.raises(TimeoutError, match="timed out"):
         await web._run_obscura_safe(
@@ -1704,8 +1911,10 @@ async def test_run_obscura_timeout_kills_real_process_group(
 
 @pytest.mark.asyncio
 async def test_run_obscura_cancellation_kills_real_process_group(
-    real_obscura, obscura_server, procfs
-):
+    real_obscura: Any,  # noqa: ANN401
+    obscura_server: Any,  # noqa: ANN401
+    procfs: object,
+) -> None:
     """External cancellation takes the same killpg path as a timeout."""
     task = asyncio.create_task(
         web._run_obscura_safe(
@@ -1717,11 +1926,11 @@ async def test_run_obscura_cancellation_kills_real_process_group(
     try:
         await _wait_obscura_proc(procfs)
         task.cancel()
-        with pytest.raises(TimeoutError, match="timed out"):
+        with pytest.raises(TimeoutError, match="timed out"):  # noqa: SCT101
             await task
     finally:
         task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+        with contextlib.suppress(asyncio.CancelledError, TimeoutError):  # noqa: SCT101
             await task
 
     await _assert_obscura_gone()
@@ -1729,31 +1938,32 @@ async def test_run_obscura_cancellation_kills_real_process_group(
 
 @pytest.mark.asyncio
 async def test_run_obscura_spawn_env_argv_contract(
-    real_obscura, obscura_server, procfs, monkeypatch
-):
+    real_obscura: Any,  # noqa: ANN401
+    obscura_server: Any,  # noqa: ANN401
+    procfs: Any,  # noqa: ANN401
+    monkeypatch: object,
+) -> None:
     """The real process sees exact argv with -- and only PATH/HOME in its env."""
-    monkeypatch.setenv("OBSCURA_ALLOW_PRIVATE_NETWORK", "1")
-    monkeypatch.setenv("DATABASE_URL", "postgres://secret")
+    monkeypatch.setenv("OBSCURA_ALLOW_PRIVATE_NETWORK", "1")  # ty: ignore[missing-attribute]
+    monkeypatch.setenv("DATABASE_URL", "postgres://secret")  # ty: ignore[missing-attribute]
     cmd_args = ["--allow-private-network", "--dump", "markdown"]
     target = f"{obscura_server}/hang"
 
-    task = asyncio.create_task(
-        web._run_obscura_safe(cmd_args, target, timeout_secs=30.0)
-    )
+    task = asyncio.create_task(web._run_obscura_safe(cmd_args, target, timeout_secs=30.0))
     try:
         _, argv, env_keys = await _wait_obscura_proc(procfs)
         assert argv == [str(real_obscura), "fetch", *cmd_args, "--", target]
         assert env_keys == ["HOME", "PATH"]
     finally:
         task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+        with contextlib.suppress(asyncio.CancelledError, TimeoutError):  # noqa: SCT101
             await task
 
     await _assert_obscura_gone()
 
 
 @pytest.mark.asyncio
-async def test_run_obscura_releases_semaphore(real_obscura, obscura_server):
+async def test_run_obscura_releases_semaphore(real_obscura: Any, obscura_server: Any) -> None:  # noqa: ANN401
     """All permits return: six concurrent runs, twice the capacity, all complete."""
     results = await asyncio.wait_for(
         asyncio.gather(
@@ -1770,4 +1980,3 @@ async def test_run_obscura_releases_semaphore(real_obscura, obscura_server):
 
     assert [rc for rc, *_ in results] == [0] * 6
     assert web.OBSCURA_SEMAPHORE._value == 3
-

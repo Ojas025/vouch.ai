@@ -1,4 +1,7 @@
+"""Provide the test events module."""
+
 import json
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -11,7 +14,7 @@ from vouch.ingestion import Channel
 
 
 def _make_redis_mock() -> AsyncMock:
-    redis = AsyncMock()
+    redis = AsyncMock()  # noqa: SCT201
     pipe = MagicMock()
     pipe.xadd = MagicMock()
     pipe.expire = MagicMock()
@@ -21,15 +24,16 @@ def _make_redis_mock() -> AsyncMock:
     pipe_cm.__aexit__.return_value = None
     redis.pipeline = MagicMock(return_value=pipe_cm)
     redis._pipe = pipe
-    return redis
+    return redis  # noqa: SCT103
 
 
-def test_envelope_contract_forbids_unknown_fields_and_excludes_recipient():
+def test_envelope_contract_forbids_unknown_fields_and_excludes_recipient() -> None:
+    """Run test envelope contract forbids unknown fields and excludes recipient."""
     with pytest.raises(ValidationError):
         SSEEventEnvelope(
             submission_id="sub-1",
             event_type=SSEEventType.ACCEPTED,
-            progress=10,
+            progress=10,  # ty: ignore[unknown-argument]
         )
 
     envelope = SSEEventEnvelope(
@@ -45,7 +49,8 @@ def test_envelope_contract_forbids_unknown_fields_and_excludes_recipient():
 
 
 @pytest.mark.asyncio
-async def test_publish_client_non_web_event_fans_out_to_both_streams():
+async def test_publish_client_non_web_event_fans_out_to_both_streams() -> None:
+    """Run test publish client non web event fans out to both streams."""
     redis = _make_redis_mock()
     envelope = SSEEventEnvelope(
         submission_id="sub-1",
@@ -69,7 +74,8 @@ async def test_publish_client_non_web_event_fans_out_to_both_streams():
 
 
 @pytest.mark.asyncio
-async def test_publish_dev_only_event_never_hits_notifications_stream():
+async def test_publish_dev_only_event_never_hits_notifications_stream() -> None:
+    """Run test publish dev only event never hits notifications stream."""
     redis = _make_redis_mock()
     envelope = SSEEventEnvelope(
         submission_id="sub-2",
@@ -97,7 +103,13 @@ async def test_publish_dev_only_event_never_hits_notifications_stream():
         (SSEEventType.FAILED, InvestigationStage.RETRYING, {"terminal": False}, "false"),
     ],
 )
-async def test_publish_terminal_semantics(event_type, stage, details, expected_terminal):
+async def test_publish_terminal_semantics(
+    event_type: Any,  # noqa: ANN401
+    stage: Any,  # noqa: ANN401
+    details: Any,  # noqa: ANN401
+    expected_terminal: object,
+) -> None:
+    """Run test publish terminal semantics."""
     redis = _make_redis_mock()
     envelope = SSEEventEnvelope(
         submission_id="sub-3",
@@ -114,7 +126,8 @@ async def test_publish_terminal_semantics(event_type, stage, details, expected_t
 
 
 @pytest.mark.asyncio
-async def test_publish_swallows_redis_error():
+async def test_publish_swallows_redis_error() -> None:
+    """Run test publish swallows redis error."""
     redis = _make_redis_mock()
     redis.xadd.side_effect = RedisError("boom")
     envelope = SSEEventEnvelope(

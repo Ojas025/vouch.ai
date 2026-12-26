@@ -1,10 +1,13 @@
+"""Provide the ledger module."""
+
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
-from datetime import datetime
 
 from pydantic import BaseModel
 from sqlalchemy import and_, case, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import array, insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from vouch.agents.models import EntityIdRef, TrustLevel
 from vouch.db.models import EvidenceEntities, EvidenceRelationships, Ledger
 from vouch.ledger.models import Evidence, LedgerItemSnapshot
@@ -12,11 +15,18 @@ from vouch.logger import get_logger
 
 logger = get_logger(__name__)
 
+
 class AppendResult(BaseModel):
+    """Represent AppendResult."""
+
     evidence_ids: list[UUID]
 
+
 class EvidenceLedger:
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]):
+    """Represent EvidenceLedger."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        """Initialize the   init   instance."""
         self.session_factory = session_factory
 
     async def append_evidence_batch(self, evidence_batch: list[Evidence]) -> AppendResult:
@@ -57,67 +67,70 @@ class EvidenceLedger:
         if len(incoming_ids) != len(evidence_batch):
             raise ValueError("Duplicate evidence IDs in batch.")
 
-        async with self.session_factory() as session:
-            async with session.begin():
-
-                if len(supersession_ids) > 0:
-                    parent_rows = (
-                        await session.execute(
-                            select(Ledger.evidence_id, Ledger.investigation_id).where(
-                                Ledger.evidence_id.in_(supersession_ids)
-                            )
+        async with self.session_factory() as session, session.begin():
+            if len(supersession_ids) > 0:
+                parent_rows = (
+                    await session.execute(
+                        select(Ledger.evidence_id, Ledger.investigation_id).where(
+                            Ledger.evidence_id.in_(supersession_ids)
                         )
-                    ).all()
+                    )
+                ).all()
 
-                    parents = {evidence_id: investigation_id for evidence_id, investigation_id in parent_rows}
-                    for evidence in evidence_batch:
-                        parent_id = evidence.supersedes_evidence_id
+                parents = dict(parent_rows)
+                for evidence in evidence_batch:
+                    parent_id = evidence.supersedes_evidence_id
 
-                        if parent_id is None:
-                            continue
+                    if parent_id is None:
+                        continue
 
-                        if parents.get(parent_id) != evidence.investigation_id:
-                            raise ValueError("Supersession parent is missing or belongs to another investigation.")
+                    if parents.get(parent_id) != evidence.investigation_id:
+                        raise ValueError(
+                            "Supersession parent is missing or belongs to another investigation."
+                        )
 
-                stmt = (
-                    insert(Ledger).values(data).on_conflict_do_nothing(
-                        index_elements=["evidence_id"],
-                    ).returning(Ledger.evidence_id)
+            stmt = (
+                insert(Ledger)
+                .values(data)
+                .on_conflict_do_nothing(
+                    index_elements=["evidence_id"],
+                )
+                .returning(Ledger.evidence_id)
+            )
+
+            await session.execute(stmt)
+
+            entity_links = [
+                {
+                    "investigation_id": evidence.investigation_id,
+                    "evidence_id": evidence_id,
+                    "entity_id": entity_id,
+                }
+                for evidence, evidence_id in zip(evidence_batch, evidence_ids, strict=True)
+                for entity_id in evidence.entity_ids
+            ]
+
+            if entity_links:
+                await session.execute(
+                    insert(EvidenceEntities).values(entity_links).on_conflict_do_nothing()
                 )
 
-                await session.execute(stmt)
+            relationships = [
+                {
+                    "relationship_id": uuid4(),
+                    "investigation_id": evidence.investigation_id,
+                    "source_evidence_id": evidence_id,
+                    "target_evidence_id": evidence.supersedes_evidence_id,
+                    "relationship_type": "supersedes",
+                }
+                for evidence, evidence_id in zip(evidence_batch, evidence_ids, strict=True)
+                if evidence.supersedes_evidence_id is not None
+            ]
 
-                entity_links = [
-                    {
-                        "investigation_id": evidence.investigation_id,
-                        "evidence_id": evidence_id,
-                        "entity_id": entity_id,
-                    }
-                    for evidence, evidence_id in zip(evidence_batch, evidence_ids, strict=True)
-                    for entity_id in evidence.entity_ids
-                ]
-
-                if entity_links:
-                    await session.execute(
-                        insert(EvidenceEntities).values(entity_links).on_conflict_do_nothing()
-                    )
-
-                relationships = [
-                    {
-                        "relationship_id": uuid4(),
-                        "investigation_id": evidence.investigation_id,
-                        "source_evidence_id": evidence_id,
-                        "target_evidence_id": evidence.supersedes_evidence_id,
-                        "relationship_type": "supersedes",
-                    }
-                    for evidence, evidence_id in zip(evidence_batch, evidence_ids, strict=True)
-                    if evidence.supersedes_evidence_id is not None
-                ]
-
-                if relationships:
-                    await session.execute(
-                        insert(EvidenceRelationships).values(relationships).on_conflict_do_nothing()
-                    )
+            if relationships:
+                await session.execute(
+                    insert(EvidenceRelationships).values(relationships).on_conflict_do_nothing()
+                )
 
         return AppendResult(evidence_ids=evidence_ids)
 
@@ -130,37 +143,35 @@ class EvidenceLedger:
         #   - Same database state produces same snapshot.
         #   - Historical evidence remains readable through get_evidence.
 
-        async with self.session_factory() as session:
-            async with session.begin():
-
-                superseded_ids = (
-                    await session.scalars(
-                        select(EvidenceRelationships.target_evidence_id).where(
-                            EvidenceRelationships.investigation_id == UUID(str(investigation_id)),
-                            EvidenceRelationships.relationship_type == "supersedes",
-                        )
+        async with self.session_factory() as session, session.begin():
+            superseded_ids = (
+                await session.scalars(
+                    select(EvidenceRelationships.target_evidence_id).where(
+                        EvidenceRelationships.investigation_id == UUID(str(investigation_id)),
+                        EvidenceRelationships.relationship_type == "supersedes",
                     )
-                ).all()
+                )
+            ).all()
 
-                rows = (
-                    await session.scalars(
-                        select(Ledger)
-                        .where(
-                            Ledger.investigation_id == UUID(str(investigation_id)),
-                            ~Ledger.evidence_id.in_(superseded_ids),
-                        )
-                        .order_by(Ledger.observed_at, Ledger.evidence_id)
+            rows = (
+                await session.scalars(
+                    select(Ledger)
+                    .where(
+                        Ledger.investigation_id == UUID(str(investigation_id)),
+                        ~Ledger.evidence_id.in_(superseded_ids),
                     )
-                ).all()
+                    .order_by(Ledger.observed_at, Ledger.evidence_id)
+                )
+            ).all()
 
-                entity_rows = (
-                    await session.execute(
-                        select(EvidenceEntities.evidence_id, EvidenceEntities.entity_id).where(
-                            EvidenceEntities.investigation_id == UUID(str(investigation_id)),
-                            EvidenceEntities.evidence_id.in_([row.evidence_id for row in rows]),
-                        )
+            entity_rows = (
+                await session.execute(
+                    select(EvidenceEntities.evidence_id, EvidenceEntities.entity_id).where(
+                        EvidenceEntities.investigation_id == UUID(str(investigation_id)),
+                        EvidenceEntities.evidence_id.in_([row.evidence_id for row in rows]),
                     )
-                ).all()
+                )
+            ).all()
 
         entity_ids = {}
         for evidence_id, entity_id in entity_rows:
@@ -179,7 +190,7 @@ class EvidenceLedger:
                     task_id=row.task_id,
                     tool_call_id=row.tool_call_id,
                     entity_ids=entity_ids.get(row.evidence_id, []),
-                    payload=row.payload,
+                    payload=row.payload,  # ty: ignore[invalid-argument-type]
                     trust=TrustLevel(row.trust),
                     observed_at=row.observed_at,
                 )
@@ -189,7 +200,7 @@ class EvidenceLedger:
                 EntityIdRef(entity_id=UUID(str(entity_id)))
                 for entity_id in sorted({entity_id for _, entity_id in entity_rows}, key=str)
             ],
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(UTC),
         )
 
     async def get_evidence(self, investigation_id: str, evidence_id: str) -> Evidence | None:
@@ -200,28 +211,34 @@ class EvidenceLedger:
         #   - Returned provenance/trust fields round-trip exactly.
         #   - No mutation or trust recomputation.
 
-        async with self.session_factory() as session:
-            async with session.begin():
+        async with self.session_factory() as session, session.begin():
+            row = await session.scalar(
+                select(Ledger).where(
+                    Ledger.evidence_id == evidence_id,
+                    Ledger.investigation_id == UUID(investigation_id),
+                )
+            )
 
-                row = await session.scalar(
-                    select(Ledger).where(
-                        Ledger.evidence_id == evidence_id,
-                        Ledger.investigation_id == UUID(investigation_id)
+            if row is None:
+                logger.warning(
+                    "Evidence not found in ledger",
+                    extra={
+                        "event": "ledger.evidence_not_found",
+                        "component": "ledger",
+                        "evidence_id": str(evidence_id),
+                        "outcome": "not_found",
+                    },
+                )
+                return None
+
+            entity_ids = (
+                await session.scalars(
+                    select(EvidenceEntities.entity_id).where(
+                        EvidenceEntities.investigation_id == row.investigation_id,
+                        EvidenceEntities.evidence_id == row.evidence_id,
                     )
                 )
-
-                if row is None:
-                    logger.warning("Evidence not found in ledger", extra={"event": "ledger.evidence_not_found", "component": "ledger", "evidence_id": str(evidence_id), "outcome": "not_found"})
-                    return None
-
-                entity_ids = (
-                    await session.scalars(
-                        select(EvidenceEntities.entity_id).where(
-                            EvidenceEntities.investigation_id == row.investigation_id,
-                            EvidenceEntities.evidence_id == row.evidence_id,
-                        )
-                    )
-                ).all()
+            ).all()
 
         return Evidence(
             evidence_id=str(row.evidence_id),
@@ -230,12 +247,14 @@ class EvidenceLedger:
             task_id=row.task_id,
             tool_call_id=row.tool_call_id,
             entity_ids=sorted(entity_ids, key=str),
-            payload=row.payload,
+            payload=row.payload,  # ty: ignore[invalid-argument-type]
             trust=TrustLevel(row.trust),
             observed_at=row.observed_at,
         )
 
-    async def read_supersession_chain(self, investigation_id: str, evidence_id: str) -> list[Evidence]:
+    async def read_supersession_chain(
+        self, investigation_id: str, evidence_id: str
+    ) -> list[Evidence]:
         """Read the chain of evidence supersessions starting from a given evidence ID."""
         #   - Returns complete chain oldest → newest.
         #   - Single unsuperseded evidence returns a one-item chain.
@@ -335,9 +354,8 @@ class EvidenceLedger:
             .order_by(chain.c.depth.asc())
         )
 
-        async with self.session_factory() as session:
-            async with session.begin():
-                rows = (await session.execute(stmt)).all()
+        async with self.session_factory() as session, session.begin():
+            rows = (await session.execute(stmt)).all()
 
         if not rows:
             raise ValueError("Evidence record not found")
@@ -353,7 +371,7 @@ class EvidenceLedger:
                 task_id=row.task_id,
                 tool_call_id=row.tool_call_id,
                 entity_ids=sorted(entity_ids or [], key=str),
-                payload=row.payload,
+                payload=row.payload,  # ty: ignore[invalid-argument-type]
                 trust=TrustLevel(row.trust),
                 observed_at=row.observed_at,
             )
@@ -369,33 +387,31 @@ class EvidenceLedger:
         #   - Includes superseded evidence; get_snapshot decides active visibility.
         #   - Unknown entity returns empty list.
 
-        async with self.session_factory() as session:
-            async with session.begin():
-
-                result = (
-                    await session.scalars(
-                        select(Ledger)
-                        .join(
-                            EvidenceEntities,
-                            EvidenceEntities.evidence_id == Ledger.evidence_id,
-                        )
-                        .where(
-                            EvidenceEntities.investigation_id == UUID(str(investigation_id)),
-                            EvidenceEntities.entity_id == UUID(str(entity_id)),
-                            Ledger.investigation_id == UUID(str(investigation_id)),
-                        )
-                        .order_by(Ledger.observed_at, Ledger.evidence_id)
+        async with self.session_factory() as session, session.begin():
+            result = (
+                await session.scalars(
+                    select(Ledger)
+                    .join(
+                        EvidenceEntities,
+                        EvidenceEntities.evidence_id == Ledger.evidence_id,
                     )
-                ).all()
-
-                entity_rows = (
-                    await session.execute(
-                        select(EvidenceEntities.evidence_id, EvidenceEntities.entity_id).where(
-                            EvidenceEntities.investigation_id == UUID(str(investigation_id)),
-                            EvidenceEntities.evidence_id.in_([row.evidence_id for row in result]),
-                        )
+                    .where(
+                        EvidenceEntities.investigation_id == UUID(str(investigation_id)),
+                        EvidenceEntities.entity_id == UUID(str(entity_id)),
+                        Ledger.investigation_id == UUID(str(investigation_id)),
                     )
-                ).all()
+                    .order_by(Ledger.observed_at, Ledger.evidence_id)
+                )
+            ).all()
+
+            entity_rows = (
+                await session.execute(
+                    select(EvidenceEntities.evidence_id, EvidenceEntities.entity_id).where(
+                        EvidenceEntities.investigation_id == UUID(str(investigation_id)),
+                        EvidenceEntities.evidence_id.in_([row.evidence_id for row in result]),
+                    )
+                )
+            ).all()
 
         entity_ids = {}
         for row_evidence_id, linked_entity_id in entity_rows:
@@ -412,7 +428,7 @@ class EvidenceLedger:
                 task_id=row.task_id,
                 tool_call_id=row.tool_call_id,
                 entity_ids=entity_ids.get(row.evidence_id, []),
-                payload=row.payload,
+                payload=row.payload,  # ty: ignore[invalid-argument-type]
                 trust=TrustLevel(row.trust),
                 observed_at=row.observed_at,
             )

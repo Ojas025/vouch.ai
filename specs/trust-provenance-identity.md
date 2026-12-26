@@ -25,6 +25,7 @@ class TrustLevel(str, Enum):
     TRUSTED = "trusted"
     UNTRUSTED = "untrusted"
 
+
 class Origin(str, Enum):
     SYSTEM = "system"
     USER_ARTIFACT = "user_artifact"
@@ -32,13 +33,16 @@ class Origin(str, Enum):
     MODEL = "model"
     PIPELINE = "pipeline"
 
+
 class ParameterRole(str, Enum):
     CONTROL = "control"
     DATA = "data"
 
+
 class ParameterPolicy(BaseModel):
     role: ParameterRole
     accepts_untrusted: bool = False  # control: only with constrained_fetch
+
 
 class Provenance(BaseModel):
     origin: Origin
@@ -57,14 +61,17 @@ class Provenance(BaseModel):
     content_locator: str | None = None
     observed_at: datetime
 
+
 class LabeledValue[T](BaseModel):
     value: T
     trust: TrustLevel
     provenance: Provenance
 
+
 class ReadPurpose(str, Enum):
     CONTENT = "content"
     CITATION = "citation"
+
 
 class ReadSet(BaseModel):
     read_set_id: str
@@ -72,13 +79,16 @@ class ReadSet(BaseModel):
     content_record_ids: list[str]
     citation_record_ids: list[str]
 
+
 class EntityRef(BaseModel):
     type: EntityType
     value: str
 
+
 class TextSpan(BaseModel):
     start: int
     end: int
+
 
 class ExtractedEntity(BaseModel):
     type: EntityType
@@ -91,6 +101,7 @@ class ExtractedEntity(BaseModel):
     normalizer_name: str
     normalizer_version: str
     confidence: float = Field(ge=0.0, le=1.0)
+
 
 class ArtifactRef(BaseModel):
     sha256: str  # 64 lowercase hexadecimal characters

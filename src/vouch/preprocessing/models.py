@@ -1,8 +1,14 @@
-from enum import Enum
-from typing import List, Literal
+"""Provide the models module."""
+
+from enum import StrEnum
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
-class Modality(str, Enum):
+
+class Modality(StrEnum):
+    """Represent Modality."""
+
     TEXT = "text"
     URL = "url"
     APK = "apk"
@@ -16,8 +22,9 @@ class Modality(str, Enum):
     UNKNOWN = "unknown"
 
 
-class EntityType(str, Enum):
-    """Entity extracted from the provided input message"""
+class EntityType(StrEnum):
+    """Entity extracted from the provided input message."""
+
     PHONE = "phone"
     UPI_VPA = "upi_vpa"
     IFSC = "ifsc"
@@ -30,7 +37,10 @@ class EntityType(str, Enum):
     NAME = "name"
     OTHER = "other"
 
+
 class ExtractedEntity(BaseModel):
+    """Represent ExtractedEntity."""
+
     type: EntityType
     extracted_value: str
     normalized_value: str = ""
@@ -42,19 +52,28 @@ class ExtractedEntity(BaseModel):
     normalizer_version: str = "1"
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 
+
 class Pattern(BaseModel):
+    """Represent Pattern."""
+
     pattern: str
     type: EntityType
 
+
 class TextForms(BaseModel):
+    """Represent TextForms."""
+
     raw_text: str = ""
     nfkc_text: str = ""
     format_stripped_text: str = ""
     confusable_skeleton: str = ""
-    script_profile: List[str] = Field(default_factory=list)
+    script_profile: list[str] = Field(default_factory=list)
     mixed_script: bool = False
 
+
 class CanonicalMessage(BaseModel):
+    """Represent CanonicalMessage."""
+
     submission_id: str
     text_forms: TextForms
     entities: list[ExtractedEntity]

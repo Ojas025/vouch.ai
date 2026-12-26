@@ -5,7 +5,8 @@ thread that emitted the record, inside the caller's context.
 """
 
 import logging
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from opentelemetry import trace
 
@@ -16,17 +17,24 @@ FACTORY_MARKER = "__vouch_record_factory__"
 _previous_factory: Callable[..., logging.LogRecord] | None = None
 
 
-def vouch_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
-    """Delegates to the previous factory, then overlays Vouch correlation."""
-    record = _previous_factory(*args, **kwargs)  # type: ignore[misc]
+def vouch_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:  # noqa: ANN401
+    """Delegate to the previous factory and overlay Vouch correlation."""
+    if _previous_factory is None:
+        raise RuntimeError("Record factory is not installed")
+
+    record = _previous_factory(*args, **kwargs)
 
     span_context = trace.get_current_span().get_span_context()
     # Absent rather than zero-filled: a fake "0" is indistinguishable from a real trace.
-    fields: dict[str, Any] = {} if not span_context.is_valid else {
-        "trace_id": format(span_context.trace_id, "032x"),
-        "span_id": format(span_context.span_id, "016x"),
-        "trace_sampled": span_context.trace_flags.sampled,
-    }
+    fields: dict[str, Any] = (
+        {}
+        if not span_context.is_valid
+        else {
+            "trace_id": format(span_context.trace_id, "032x"),
+            "span_id": format(span_context.span_id, "016x"),
+            "trace_sampled": span_context.trace_flags.sampled,
+        }
+    )
     fields.update(current_correlation())
 
     for key, value in fields.items():
@@ -52,7 +60,7 @@ def install_record_factory() -> bool:
     factory = vouch_record_factory
     setattr(factory, FACTORY_MARKER, True)
     logging.setLogRecordFactory(factory)
-    return True
+    return True  # noqa: SCT103
 
 
 def restore_record_factory() -> bool:
@@ -64,4 +72,4 @@ def restore_record_factory() -> bool:
 
     logging.setLogRecordFactory(_previous_factory)
     _previous_factory = None
-    return True
+    return True  # noqa: SCT103

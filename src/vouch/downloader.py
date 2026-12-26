@@ -1,15 +1,18 @@
+"""Provide the downloader module."""
+
 import base64
 import hashlib
 import hmac
 from pathlib import Path
-import httpx
 from urllib.parse import urlparse
 
+import httpx
 from redis.asyncio.client import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
-from vouch.config import settings
 from vouch.artifacts import AcquiredArtifact, persist_acquired_artifact
+from vouch.config import settings
 from vouch.events import publish_sse_event
 from vouch.ingestion import Channel, IncomingMessage, MediaDownloadMetadata
 from vouch.logger import get_logger
@@ -24,66 +27,82 @@ MEDIA_SAVE_DIR = Path(__file__).parent / "downloads"
 MEDIA_SAVE_DIR.mkdir(parents=True, exist_ok=True)
 MAX_MEDIA_SIZE_BYTES = 25 * 1024 * 1024
 
+
 @retry(max_attempts=3)
 async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
+    """Run fetch media."""
     headers = {}
     if metadata.url.startswith("https://graph.facebook.com/"):
         headers["Authorization"] = f"Bearer {settings.whatsapp_access_token}"
 
     try:
-        async with httpx.AsyncClient() as client:
-            async with client.stream("GET", metadata.url, headers=headers, timeout=60) as response:
-                response.raise_for_status()
+        async with (
+            httpx.AsyncClient() as client,
+            client.stream("GET", metadata.url, headers=headers, timeout=60) as response,
+        ):
+            response.raise_for_status()
 
-                content_length = int(response.headers.get("Content-Length", 0))
-                if content_length > MAX_MEDIA_SIZE_BYTES:
-                    logger.warning(
-                        "media artifact exceeds size limit",
-                        extra={"event": "media.too_large", "component": "router"},
-                    )
-                    return False
+            content_length = int(response.headers.get("Content-Length", 0))
+            if content_length > MAX_MEDIA_SIZE_BYTES:
+                logger.warning(
+                    "media artifact exceeds size limit",
+                    extra={"event": "media.too_large", "component": "router"},
+                )
+                return False
 
-                hasher = hashlib.sha256()
-                downloaded_bytes = 0
-                too_large = False
+            hasher = hashlib.sha256()
+            downloaded_bytes = 0
+            too_large = False
 
-                with open(file_path, "wb") as file:
-                    async for chunk in response.aiter_bytes(1024*1024):
-                        if chunk:
-                            downloaded_bytes += len(chunk)
-                            if downloaded_bytes > MAX_MEDIA_SIZE_BYTES:
-                                too_large = True
-                                break
-                            hasher.update(chunk)
-                            file.write(chunk)
+            with file_path.open("wb") as file:
+                async for chunk in response.aiter_bytes(1024 * 1024):
+                    if chunk:
+                        downloaded_bytes += len(chunk)
+                        if downloaded_bytes > MAX_MEDIA_SIZE_BYTES:
+                            too_large = True
+                            break
+                        hasher.update(chunk)  # noqa: SCT102
+                        file.write(chunk)
 
-                if too_large:
-                    delete_from_path(file_path)
-                    logger.warning(
-                        "media artifact exceeds size limit",
-                        extra={"event": "media.too_large", "component": "router"},
-                    )
-                    return False
+            if too_large:
+                delete_from_path(file_path)
+                logger.warning(
+                    "media artifact exceeds size limit",
+                    extra={"event": "media.too_large", "component": "router"},
+                )
+                return False  # noqa: SCT103
 
-                actual = hasher.hexdigest()
-                actual_base64 = base64.b64encode(hasher.digest()).decode("ascii")
+            actual = hasher.hexdigest()
+            actual_base64 = base64.b64encode(hasher.digest()).decode("ascii")
 
-                if metadata.sha256 is not None and not (
-                    hmac.compare_digest(actual, metadata.sha256.lower())
-                    or hmac.compare_digest(actual_base64, metadata.sha256)
-                ):
-                    record_counter("vouch.external_requests", "External dependency requests", attributes={"dependency": "media", "outcome": "integrity_failure"})
-                    logger.error(
-                        "artifact integrity verification failed",
-                        extra={"event": "media.integrity_failed", "component": "router", "reason_code": "integrity_mismatch"},
-                    )
-                    delete_from_path(file_path)
-                    return False
+            if metadata.sha256 is not None and not (
+                hmac.compare_digest(actual, metadata.sha256.lower())
+                or hmac.compare_digest(actual_base64, metadata.sha256)
+            ):
+                record_counter(
+                    "vouch.external_requests",
+                    "External dependency requests",
+                    attributes={"dependency": "media", "outcome": "integrity_failure"},
+                )
+                logger.error(
+                    "artifact integrity verification failed",
+                    extra={
+                        "event": "media.integrity_failed",
+                        "component": "router",
+                        "reason_code": "integrity_mismatch",
+                    },
+                )
+                delete_from_path(file_path)
+                return False  # noqa: SCT103
 
-                return True
+            return True
 
     except (httpx.HTTPError, OSError, ValueError) as e:
-        record_counter("vouch.external_requests", "External dependency requests", attributes={"dependency": "media", "outcome": "failure"})
+        record_counter(
+            "vouch.external_requests",
+            "External dependency requests",
+            attributes={"dependency": "media", "outcome": "failure"},
+        )
         logger.error(
             "failed to download media artifact",
             extra={
@@ -92,7 +111,8 @@ async def fetch_media(metadata: MediaDownloadMetadata, file_path: Path) -> bool:
                 "error_category": type(e).__name__,
             },
         )
-        return False
+        return False  # noqa: SCT103
+
 
 @retry(max_attempts=3)
 async def _request_telegram_media_download(media_id: str) -> MediaDownloadMetadata | None:
@@ -112,27 +132,34 @@ async def _request_telegram_media_download(media_id: str) -> MediaDownloadMetada
         if response.status_code == 200:
             logger.info(
                 "media download metadata received",
-                extra={"event": "media.metadata_received", "component": "router", "media_id": media_id},
+                extra={
+                    "event": "media.metadata_received",
+                    "component": "router",
+                    "media_id": media_id,
+                },
             )
 
         return MediaDownloadMetadata(
             url=f"https://api.telegram.org/file/bot{settings.telegram_bot_token}/{file_path}",
-            file_size=result.get("file_size", 0),
+            file_size=result.get("file_size", 0),  # ty: ignore[missing-union-attribute]
             id=media_id,
         )
 
     except (httpx.HTTPError, ValueError, TypeError) as e:
         logger.error(
             "failed to fetch media download metadata",
-            extra={"event": "media.metadata_failed", "component": "router", "error_category": type(e).__name__},
+            extra={
+                "event": "media.metadata_failed",
+                "component": "router",
+                "error_category": type(e).__name__,
+            },
         )
+
 
 @retry(max_attempts=3)
 async def _request_whatsapp_media_download(media_id: str) -> MediaDownloadMetadata | None:
     url = f"https://graph.facebook.com/{settings.meta_graph_api_version}/{media_id}"
-    headers = {
-        "Authorization": f"Bearer {settings.whatsapp_access_token}"
-    }
+    headers = {"Authorization": f"Bearer {settings.whatsapp_access_token}"}
 
     try:
         async with httpx.AsyncClient() as client:
@@ -144,7 +171,11 @@ async def _request_whatsapp_media_download(media_id: str) -> MediaDownloadMetada
         if response.status_code == 200:
             logger.info(
                 "media download metadata received",
-                extra={"event": "media.metadata_received", "component": "router", "media_id": media_id},
+                extra={
+                    "event": "media.metadata_received",
+                    "component": "router",
+                    "media_id": media_id,
+                },
             )
 
         return MediaDownloadMetadata.model_validate(data)
@@ -152,24 +183,30 @@ async def _request_whatsapp_media_download(media_id: str) -> MediaDownloadMetada
     except (httpx.HTTPError, ValueError, TypeError) as e:
         logger.error(
             "failed to fetch media download metadata",
-            extra={"event": "media.metadata_failed", "component": "router", "error_category": type(e).__name__},
+            extra={
+                "event": "media.metadata_failed",
+                "component": "router",
+                "error_category": type(e).__name__,
+            },
         )
 
+
 async def request_media_download(channel: Channel, media_id: str) -> MediaDownloadMetadata | None:
+    """Run request media download."""
     if channel == Channel.TELEGRAM:
-        return await _request_telegram_media_download(media_id)
+        return await _request_telegram_media_download(media_id)  # ty: ignore[unsound-return]
 
-    return await _request_whatsapp_media_download(media_id)
+    return await _request_whatsapp_media_download(media_id)  # ty: ignore[unsound-return]
 
-async def download_media(
+
+async def download_media(  # noqa: C901,PLR0912,PLR0915
     session_factory: async_sessionmaker[AsyncSession],
     msg: IncomingMessage,
     canonical_msg: CanonicalMessage,
     redis: Redis | None = None,
     recipient_id: str | None = None,
-):
+) -> None:
     """Asynchronously download attachments based on the modalities present within the forwared message."""
-
     # APK
     if len(canonical_msg.modalities) == 0:
         # No modalities, route to main text branch later
@@ -184,9 +221,9 @@ async def download_media(
             object_name = urlparse(media.blob_ref).path.lstrip("/")
             file_path = MEDIA_SAVE_DIR / f"web-{media.artifact_id}-{Path(media.file_name).name}"
             await download_file(object_name, file_path)
-            if not file_path.is_file():
+            if not file_path.is_file():  # noqa: SCT101
                 media.status = "failed"
-                if redis is not None:
+                if redis is not None:  # noqa: SCT101
                     await publish_sse_event(
                         redis,
                         msg.submission_id,
@@ -201,11 +238,11 @@ async def download_media(
                             recipient=recipient_id,
                         ),
                     )
-                continue
+                continue  # noqa: SCT102
 
             media.file_path = file_path
             media.status = "downloaded"
-            if redis is not None:
+            if redis is not None:  # noqa: SCT101
                 await publish_sse_event(
                     redis,
                     msg.submission_id,
@@ -220,7 +257,7 @@ async def download_media(
                         recipient=recipient_id,
                     ),
                 )
-        return
+        return  # noqa: SCT102
 
     try:
         for media in msg.media:
@@ -229,7 +266,11 @@ async def download_media(
                 media.status = "failed"
                 logger.info(
                     "unsupported media modality skipped",
-                    extra={"event": "media.unsupported", "component": "downloader", "modality": modality.value},
+                    extra={
+                        "event": "media.unsupported",
+                        "component": "downloader",
+                        "modality": modality.value,
+                    },
                 )
                 continue
 
@@ -257,9 +298,13 @@ async def download_media(
                 media.status = "failed"
                 logger.debug(
                     "failed to download file",
-                    extra={"event": "media.download_failed", "component": "downloader", "reason_code": "integrity_or_network"},
+                    extra={
+                        "event": "media.download_failed",
+                        "component": "downloader",
+                        "reason_code": "integrity_or_network",
+                    },
                 )
-                if redis is not None:
+                if redis is not None:  # noqa: SCT101
                     await publish_sse_event(
                         redis,
                         msg.submission_id,
@@ -274,7 +319,7 @@ async def download_media(
                             recipient=recipient_id,
                         ),
                     )
-                continue
+                continue  # noqa: SCT102
 
             media.status = "downloaded"
             media.file_path = MEDIA_SAVE_DIR / file_name
@@ -299,7 +344,7 @@ async def download_media(
             media.sha256 = persisted.sha256_digest
             media.blob_ref = persisted.storage_uri
             media.artifact_id = str(persisted.artifact_id)
-            if redis is not None:
+            if redis is not None:  # noqa: SCT101
                 await publish_sse_event(
                     redis,
                     msg.submission_id,
@@ -315,10 +360,13 @@ async def download_media(
                     ),
                 )
 
-
     except Exception as e:
         logger.error(
             "download failed",
-            extra={"event": "download.failed", "component": "downloader", "error_category": type(e).__name__},
+            extra={
+                "event": "download.failed",
+                "component": "downloader",
+                "error_category": type(e).__name__,
+            },
             exc_info=True,
         )

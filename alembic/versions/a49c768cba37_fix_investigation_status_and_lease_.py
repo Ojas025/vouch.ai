@@ -1,24 +1,24 @@
-"""fix investigation status and lease constraints
+"""fix investigation status and lease constraints.
 
 Revision ID: a49c768cba37
 Revises: 96e9713cce80
 Create Date: 2026-11-20 11:38:44.653750
 
 """
-from typing import Sequence, Union
+
+from collections.abc import Sequence
 
 from alembic import op
-import sqlalchemy as sa
-
 
 # revision identifiers, used by Alembic.
-revision: str = 'a49c768cba37'
-down_revision: Union[str, Sequence[str], None] = '96e9713cce80'
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+revision: str = "a49c768cba37"
+down_revision: str | Sequence[str] | None = "96e9713cce80"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    """Run upgrade."""
     op.execute("UPDATE investigations SET status = lower(status)")
     op.execute("ALTER TABLE investigations DROP CONSTRAINT ck_inv_execution_status")
     op.execute(
@@ -34,6 +34,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    """Run downgrade."""
     op.execute("ALTER TABLE investigations DROP CONSTRAINT ck_inv_lease_consistency")
     op.execute(
         "ALTER TABLE investigations ADD CONSTRAINT ck_inv_lease_consistency "

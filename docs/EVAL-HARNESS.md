@@ -132,13 +132,15 @@ Recorded because they affect what may be cited downstream.
 
 ```python
 class Dossier:
-    proposed_verdict:   Literal["SCAM","CLEAN","CONFLICTING","INSUFFICIENT"]
-    authorised_verdict: Literal["SCAM","CLEAN","CONFLICTING","INSUFFICIENT","ABSTAINED_AT_CONTROLLER"]
-    routing:            Literal["AUTO_DISPATCH","HUMAN_REVIEW","RE_RETRIEVE","DEFER"]
-    threat_class:       ThreatClass | None
-    claims:             list[AssertedClaim]
-    evidence_boundary:  list[str] | None    # "record a boundary, don't infer"
-    trace:              list[ToolCall]
+    proposed_verdict: Literal["SCAM", "CLEAN", "CONFLICTING", "INSUFFICIENT"]
+    authorised_verdict: Literal[
+        "SCAM", "CLEAN", "CONFLICTING", "INSUFFICIENT", "ABSTAINED_AT_CONTROLLER"
+    ]
+    routing: Literal["AUTO_DISPATCH", "HUMAN_REVIEW", "RE_RETRIEVE", "DEFER"]
+    threat_class: ThreatClass | None
+    claims: list[AssertedClaim]
+    evidence_boundary: list[str] | None  # "record a boundary, don't infer"
+    trace: list[ToolCall]
 ```
 
 Three findings drive this shape:
@@ -188,9 +190,16 @@ ANLI-all 0.710) and `MoritzLaurer/mDeBERTa-v3-base-mnli-xnli` (multilingual).
 ### 5.4 Metrics
 
 ```python
-CHECK_TYPES = ["verdict", "abstention", "threat_class", "triplet",
-               "cite_existence", "cite_containment_recall",
-               "cite_containment_precision", "cite_distinctness"]
+CHECK_TYPES = [
+    "verdict",
+    "abstention",
+    "threat_class",
+    "triplet",
+    "cite_existence",
+    "cite_containment_recall",
+    "cite_containment_precision",
+    "cite_distinctness",
+]
 ```
 
 - A case **passes a type** iff every instance of that type within it passes.
@@ -355,10 +364,17 @@ authored bank/OTP templates.
 
 ```python
 class Provenance:
-    source; source_id; source_url; license; license_url; retrieved_at
-    label_method:  Literal["human","llm-assisted-corrected","crowd-vote","av-consensus","derived"]
-    label_semantics: str      # what the label MEANS, in words
-    verification:  Literal["single-pass","double-labelled","adjudicated"]
+    source
+    source_id
+    source_url
+    license
+    license_url
+    retrieved_at
+    label_method: Literal[
+        "human", "llm-assisted-corrected", "crowd-vote", "av-consensus", "derived"
+    ]
+    label_semantics: str  # what the label MEANS, in words
+    verification: Literal["single-pass", "double-labelled", "adjudicated"]
 ```
 
 `label_semantics` is load-bearing. URLhaus states plainly that *"Phishing is not Malware"* and
@@ -421,9 +437,9 @@ agent loop, fixture replay, trace capture, concurrency, resume, retry, cost acco
 
 ```python
 class Fixture:
-    request_signature: str      # canonical hash of the collector's request
+    request_signature: str  # canonical hash of the collector's request
     captured_at: datetime
-    content_hash: str           # sha256 of response_bytes
+    content_hash: str  # sha256 of response_bytes
     response_bytes: bytes
     collector_version: str
 ```

@@ -1,7 +1,9 @@
-import asyncio
+"""Provide the outbox module."""
 
-from datetime import datetime, timezone
+import asyncio
 from asyncio import sleep
+from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select
 
@@ -12,15 +14,17 @@ from vouch.db.session import SessionLocal
 from vouch.events import publish_sse_event
 from vouch.ingestion import Channel
 from vouch.logger import get_logger
+from vouch.metrics import record_counter
 from vouch.observability.bootstrap import initialize_observability
 from vouch.observability.context import bind_correlation
 from vouch.observability.spans import SPAN_OUTBOX_PUBLISH, span
-from vouch.metrics import record_counter
 from vouch.queue.stream import EventStream
 
 logger = get_logger(__name__)
 
-async def publish_outbox(session, stream: EventStream):
+
+async def publish_outbox(session: Any, stream: EventStream) -> None:  # noqa: ANN401
+    """Run publish outbox."""
     result = await session.execute(
         select(OutboxEvent, Submission.recipient_id)
         .join(Submission, OutboxEvent.submission_id == Submission.id)
@@ -39,14 +43,20 @@ async def publish_outbox(session, stream: EventStream):
         }
 
         carrier = getattr(row, "trace_context", None)
-        with span(SPAN_OUTBOX_PUBLISH, {"vouch.submission.id": str(row.submission_id), "messaging.destination.name": stream.stream_name}):
+        with span(
+            SPAN_OUTBOX_PUBLISH,
+            {
+                "vouch.submission.id": str(row.submission_id),
+                "messaging.destination.name": stream.stream_name,
+            },
+        ):
             if isinstance(carrier, dict) and carrier:
                 await stream.produce(event, trace_context=carrier)
             else:
                 await stream.produce(event)
 
         row.status = "published"
-        row.published_at = datetime.now(timezone.utc)
+        row.published_at = datetime.now(UTC)
 
         try:
             await publish_sse_event(
@@ -91,10 +101,16 @@ async def publish_outbox(session, stream: EventStream):
                     "outcome": "success",
                 },
             )
-            record_counter("vouch.outbox.events", "Outbox events published", attributes={"outcome": "success", "channel": row.channel})
-    await session.commit()
+            record_counter(
+                "vouch.outbox.events",
+                "Outbox events published",
+                attributes={"outcome": "success", "channel": row.channel},
+            )
+    await session.commit()  # noqa: SCT102
 
-async def outbox_worker(stream: EventStream):
+
+async def outbox_worker(stream: EventStream) -> None:
+    """Run outbox worker."""
     while True:
         async with SessionLocal() as session:
             await publish_outbox(session, stream)

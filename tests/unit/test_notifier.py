@@ -1,3 +1,5 @@
+"""Provide the test notifier module."""
+
 import asyncio
 from unittest.mock import AsyncMock
 
@@ -7,7 +9,8 @@ from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
 from vouch.notifier import format_notification, notifier_loop
 
 
-def test_format_notification_contract():
+def test_format_notification_contract() -> None:
+    """Run test format notification contract."""
     dev_only = SSEEventEnvelope(
         submission_id="sub-1",
         event_type=SSEEventType.PROCESSING,
@@ -30,7 +33,8 @@ def test_format_notification_contract():
 
 
 @pytest.mark.asyncio
-async def test_notifier_loop_skips_invalid_events_survives_errors_and_acks():
+async def test_notifier_loop_skips_invalid_events_survives_errors_and_acks() -> None:
+    """Run test notifier loop skips invalid events survives errors and acks."""
     valid_env = SSEEventEnvelope(
         submission_id="sub-1",
         event_type=SSEEventType.COMPLETED,
@@ -48,10 +52,27 @@ async def test_notifier_loop_skips_invalid_events_survives_errors_and_acks():
         (
             "vouch:notifications",
             [
-                ("1-0", {"channel": "telegram", "recipient": "chat-1", "data": dev_env.model_dump_json()}),
-                ("2-0", {"channel": "telegram", "recipient": "", "data": valid_env.model_dump_json()}),
+                (
+                    "1-0",
+                    {
+                        "channel": "telegram",
+                        "recipient": "chat-1",
+                        "data": dev_env.model_dump_json(),
+                    },
+                ),
+                (
+                    "2-0",
+                    {"channel": "telegram", "recipient": "", "data": valid_env.model_dump_json()},
+                ),
                 ("3-0", {"channel": "telegram", "recipient": "chat-1", "data": "{bad-json"}),
-                ("4-0", {"channel": "telegram", "recipient": "chat-1", "data": valid_env.model_dump_json()}),
+                (
+                    "4-0",
+                    {
+                        "channel": "telegram",
+                        "recipient": "chat-1",
+                        "data": valid_env.model_dump_json(),
+                    },
+                ),
             ],
         )
     ]

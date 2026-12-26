@@ -5,7 +5,7 @@
 ### 1. Parser-Differential & URI Normalization Defense (`validate_url`)
 
 * **What**: A strict pre-flight gate that validates every URL before it is touched by Python (`httpx`) or passed to Obscura CLI.
-* **Why**: 
+* **Why**:
   * Different software parsers interpret ambiguous URLs differently. For example, Python’s `urllib.parse` vs Rust’s `url` crate vs browser engines handle backslashes (`\`), spaces, tabs, and userinfo (`user:pass@`) differently.
   * Attackers use these differences for **SSRF bypasses** — e.g. `https://google.com\@127.0.0.1` might look like `google.com` to Python, but Obscura/cURL parses it as connecting to `127.0.0.1`.
 * **How**:
@@ -110,9 +110,7 @@
 * **How**:
   * Uses Python's standard `unicodedata`:
     ```python
-    clean_content = "".join(
-        c for c in stdout_str if unicodedata.category(c) not in ("Cf", "Cs")
-    )
+    clean_content = "".join(c for c in stdout_str if unicodedata.category(c) not in ("Cf", "Cs"))
     ```
 
 ---

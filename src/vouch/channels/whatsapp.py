@@ -1,14 +1,20 @@
+"""Provide the whatsapp module."""
+
 import httpx
+
 from vouch.channels.adapter import ChannelAdapter
 from vouch.config import settings
 
 
 class WhatsAppAdapter(ChannelAdapter):
+    """Represent WhatsAppAdapter."""
 
-    def __init__(self, client: httpx.AsyncClient):
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        """Initialize the   init   instance."""
         self.client = client
 
     async def send_message(self, recipient: str, message: str) -> str:
+        """Implement the send message operation."""
         url = (
             f"https://graph.facebook.com/"
             f"{settings.whatsapp_graph_api_version}/"
@@ -29,6 +35,4 @@ class WhatsAppAdapter(ChannelAdapter):
             },
         )
         response.raise_for_status()
-        result = response.json()
-
-        return result
+        return response.json()  # noqa: SCT103  # ty: ignore[unsound-return]

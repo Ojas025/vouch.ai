@@ -25,7 +25,7 @@ import logging.handlers
 import os
 import queue
 import threading
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -78,7 +78,7 @@ class _PreservingQueueHandler(logging.handlers.QueueHandler):
         prepared = copy.copy(record)
         prepared.msg = message
         prepared.args = None
-        return prepared
+        return prepared  # noqa: SCT103
 
 
 class _JsonFormatter(logging.Formatter):
@@ -89,16 +89,22 @@ class _JsonFormatter(logging.Formatter):
     """
 
     # Envelope names are reserved so extra={"level": ...} cannot overwrite them.
-    _RESERVED = frozenset(
-        logging.LogRecord("", 0, "", 0, "", (), None).__dict__
-    ) | {"asctime", "message", "taskName", "schema_version", "timestamp", "level", "logger"}
+    _RESERVED = frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {
+        "asctime",
+        "message",
+        "taskName",
+        "schema_version",
+        "timestamp",
+        "level",
+        "logger",
+    }
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
-            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(
-                timespec="microseconds"
-            ).replace("+00:00", "Z"),
+            "timestamp": datetime.fromtimestamp(record.created, UTC)
+            .isoformat(timespec="microseconds")
+            .replace("+00:00", "Z"),
             "level": record.levelname,
             "logger": record.name,
             "service": SERVICE_NAME,
@@ -117,7 +123,7 @@ class _JsonFormatter(logging.Formatter):
 
         if record.exc_info:
             payload["exception"] = scrub_text(self.formatException(record.exc_info))
-        if record.stack_info:
+        if record.stack_info:  # noqa: SCT102
             payload["stack"] = scrub_text(self.formatStack(record.stack_info))
 
         return json.dumps(payload, default=str)
@@ -138,7 +144,7 @@ def _validate_level(level: str | int | None) -> int:
     return logging.getLevelNamesMapping().get(str(level).strip().upper(), logging.INFO)
 
 
-def _build_config(level: int, log_dir: Path, log_queue: queue.SimpleQueue) -> dict[str, Any]:
+def _build_config(level: int, log_dir: Path, log_queue: queue.SimpleQueue) -> dict[str, Any]:  # ty: ignore[missing-type-argument]
     """Return the dictConfig document describing the logging topology.
 
     ``log_queue`` is passed in because the listener must drain the very queue
@@ -191,16 +197,13 @@ def _build_config(level: int, log_dir: Path, log_queue: queue.SimpleQueue) -> di
 
 
 def _is_configured() -> bool:
-    """True when our queue handler is currently attached to the root logger.
+    """Return whether our queue handler is attached to the root logger.
 
     Checks the root logger's live handlers rather than ``getHandlerNames()``,
     which is a global registry of every handler ever constructed and so would
     report a detached handler as configured.
     """
-    return any(
-        handler.name == QUEUE_HANDLER_NAME
-        for handler in logging.getLogger().handlers
-    )
+    return any(handler.name == QUEUE_HANDLER_NAME for handler in logging.getLogger().handlers)
 
 
 def configure_logging(
@@ -221,13 +224,11 @@ def configure_logging(
 
         if log_dir is None:
             log_dir = Path(os.environ.get(LOG_DIR_ENV_VAR) or settings.log_dir)
-        log_dir = Path(log_dir)
+        log_dir = Path(log_dir)  # noqa: SCT102
         log_dir.mkdir(parents=True, exist_ok=True)
 
-        log_queue: queue.SimpleQueue = queue.SimpleQueue()
-        logging.config.dictConfig(
-            _build_config(_validate_level(level), log_dir, log_queue)
-        )
+        log_queue: queue.SimpleQueue = queue.SimpleQueue()  # ty: ignore[missing-type-argument]
+        logging.config.dictConfig(_build_config(_validate_level(level), log_dir, log_queue))
 
         root = logging.getLogger()
         targets = [h for h in root.handlers if h.name != QUEUE_HANDLER_NAME]
@@ -235,9 +236,7 @@ def configure_logging(
             root.removeHandler(handler)
 
         queue_handler = next(h for h in root.handlers if h.name == QUEUE_HANDLER_NAME)
-        listener = logging.handlers.QueueListener(
-            log_queue, *targets, respect_handler_level=True
-        )
+        listener = logging.handlers.QueueListener(log_queue, *targets, respect_handler_level=True)
         listener.start()
         setattr(queue_handler, LISTENER_ATTR, listener)
 
@@ -254,9 +253,9 @@ def shutdown_logging() -> None:
     for handler in root.handlers[:]:
         if handler.name != QUEUE_HANDLER_NAME:
             continue
-        listener = getattr(handler, LISTENER_ATTR, None)
+        listener = getattr(handler, LISTENER_ATTR, None)  # noqa: SCT102
         root.removeHandler(handler)
-        if listener is not None:
+        if listener is not None:  # noqa: SCT101
             listener.stop()
             setattr(handler, LISTENER_ATTR, None)
 

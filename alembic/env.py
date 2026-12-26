@@ -1,3 +1,5 @@
+"""Provide the env module."""
+
 import asyncio
 from logging.config import fileConfig
 
@@ -29,10 +31,7 @@ target_metadata = Base.metadata
 # my_important_option = config.get_main_option("my_important_option")
 # ... etc.
 
-config.set_main_option(
-    "sqlalchemy.url",
-    settings.postgres_url
-)
+config.set_main_option("sqlalchemy.url", settings.postgres_url)
 
 
 def run_migrations_offline() -> None:
@@ -60,6 +59,7 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
+    """Run do run migrations."""
     context.configure(connection=connection, target_metadata=target_metadata)
 
     with context.begin_transaction():
@@ -67,11 +67,10 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
-    """In this scenario we need to create an Engine
-    and associate a connection with the context.
+    """Create an engine and associate its connection with the migration context.
 
+    Alembic invokes this entry point for online migrations.
     """
-
     connectable = async_engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
@@ -86,7 +85,6 @@ async def run_async_migrations() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode."""
-
     asyncio.run(run_async_migrations())
 
 

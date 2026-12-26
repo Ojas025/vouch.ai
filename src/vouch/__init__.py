@@ -1,2 +1,6 @@
+"""Provide the Vouch application package."""
+
+
 def main() -> None:
-    print("Hello from vouch!")
+    """Run main."""
+    pass

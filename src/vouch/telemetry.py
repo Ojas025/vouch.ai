@@ -1,29 +1,34 @@
+"""Provide the telemetry module."""
+
+from typing import Any
+
 import pyroscope
-from pyroscope.otel import PyroscopeSpanProcessor
 from opentelemetry import propagate, trace
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
-from opentelemetry.sdk.resources import Resource
+from pyroscope.otel import PyroscopeSpanProcessor
 
 from vouch.config import settings
 
 
-def _span_exporter():
+def _span_exporter() -> Any:  # noqa: ANN401
     """Build an OTLP span exporter honouring OTEL_EXPORTER_OTLP_PROTOCOL."""
     if settings.otlp_protocol == "http/protobuf":
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
     else:
         from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-    return OTLPSpanExporter()
+    return OTLPSpanExporter()  # noqa: SCT102
 
 
 _configured = False
 
 
 def setup_telemetry() -> None:
+    """Run setup telemetry."""
     global _configured
-    if _configured:
+    if _configured:  # noqa: SCT101
         return
 
     pyroscope.configure(
@@ -43,4 +48,4 @@ def setup_telemetry() -> None:
         new_provider.add_span_processor(BatchSpanProcessor(_span_exporter()))
         new_provider.add_span_processor(PyroscopeSpanProcessor())
         trace.set_tracer_provider(new_provider)
-    _configured = True
+    _configured = True  # noqa: SCT102

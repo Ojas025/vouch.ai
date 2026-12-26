@@ -1,5 +1,4 @@
-"""
-Normalizes raw input user message for handling unicode trickeries and a stable cache representation
+"""Normalizes raw input user message for handling unicode trickeries and a stable cache representation.
 
 1. NFKC Normalization
 2. Strip zero-width characters
@@ -9,11 +8,13 @@ Normalizes raw input user message for handling unicode trickeries and a stable c
 """
 
 import unicodedata
+from typing import Any
 
 from disarm import Text
 from langchain_core.messages import SystemMessage
 from pydantic import BaseModel, Field
 from pydantic_core import PydanticSerializationError
+
 from vouch.agents.llm import Capability, LLMClient, LLMProfile
 from vouch.agents.registry import PROMPTS_DIR
 from vouch.agents.utils import load_prompt
@@ -25,40 +26,55 @@ from vouch.preprocessing.models import CanonicalMessage, ExtractedEntity, Modali
 
 logger = get_logger(__name__)
 
+
 class ExtractorOutput(BaseModel):
+    """Represent ExtractorOutput."""
+
     entities: list[ExtractedEntity] = Field(
         default_factory=list,
         max_length=50,
-        description="Unique entities extracted from the input text"
+        description="Unique entities extracted from the input text",
     )
 
-entity_extractor = LLMClient(LLMProfile(
-    model=settings.llm_model,
-    api_key=settings.llm_api_key_env,
-    base_url=settings.llm_base_url or None,
-    capabilities=[Capability.JSON_SCHEMA, Capability.VISION],
-), output_model=ExtractorOutput)
 
-async def extract_entities_using_llm(text: str, canonical_msg: CanonicalMessage):
+entity_extractor = LLMClient(
+    LLMProfile(
+        model=settings.llm_model,
+        api_key=settings.llm_api_key_env,
+        base_url=settings.llm_base_url or None,
+        capabilities=[Capability.JSON_SCHEMA, Capability.VISION],
+    ),
+    output_model=ExtractorOutput,
+)
+
+
+async def extract_entities_using_llm(text: str, canonical_msg: CanonicalMessage) -> Any:  # noqa: ANN401
+    """Run extract entities using llm."""
     try:
         obtained_entities = [
-            entity.model_dump_json(indent=2) for entity in canonical_msg.entities
+            entity.model_dump_json(indent=2)
+            for entity in canonical_msg.entities
             if isinstance(entity, BaseModel)
         ]
 
         prompt = load_prompt(
             PROMPTS_DIR / "entity_extractor.prompt.md",
             text=text,
-            obtained_entities=obtained_entities
+            obtained_entities=obtained_entities,
         )
 
-        response = await entity_extractor.ainvoke([
-            SystemMessage(content=prompt)
-        ])
+        response = await entity_extractor.ainvoke([SystemMessage(content=prompt)])
 
-        output = response if isinstance(response, ExtractorOutput) else ExtractorOutput.model_validate(response)
+        output = (
+            response
+            if isinstance(response, ExtractorOutput)
+            else ExtractorOutput.model_validate(response)
+        )
         known = {
-            (entity.type, entity.normalized_value or normalize_entity(entity.type, entity.extracted_value))
+            (
+                entity.type,
+                entity.normalized_value or normalize_entity(entity.type, entity.extracted_value),
+            )
             for entity in canonical_msg.entities
         }
 
@@ -76,17 +92,32 @@ async def extract_entities_using_llm(text: str, canonical_msg: CanonicalMessage)
         return output.model_dump()
 
     except PydanticSerializationError:
-        logger.exception("Entity serialization failed", extra={"event": "preprocess.entity_serialization_failed", "component": "preprocessing", "outcome": "failure"})
+        logger.exception(
+            "Entity serialization failed",
+            extra={
+                "event": "preprocess.entity_serialization_failed",
+                "component": "preprocessing",
+                "outcome": "failure",
+            },
+        )
         raise
     except Exception as e:
-        logger.exception("LLM entity extraction failed", extra={"event": "preprocess.entity_extraction_failed", "component": "preprocessing", "error_category": type(e).__name__, "outcome": "failure"})
+        logger.exception(
+            "LLM entity extraction failed",
+            extra={
+                "event": "preprocess.entity_extraction_failed",
+                "component": "preprocessing",
+                "error_category": type(e).__name__,
+                "outcome": "failure",
+            },
+        )
         raise
 
 
 def get_media_kind(file_name: str, mime_type: str) -> Modality:
+    """Run get media kind."""
     is_apk = (
-        file_name.lower().endswith(".apk")
-        or mime_type == "application/vnd.android.package-archive"
+        file_name.lower().endswith(".apk") or mime_type == "application/vnd.android.package-archive"
     )
 
     if is_apk:
@@ -95,28 +126,31 @@ def get_media_kind(file_name: str, mime_type: str) -> Modality:
     if mime_type.startswith("image/"):
         return Modality.IMAGE
 
-    if (
-        mime_type in {
-            "application/pdf",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        }
-        or file_name.lower().endswith((".pdf", ".docx"))
-    ):
+    if mime_type in {
+        "application/pdf",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    } or file_name.lower().endswith((".pdf", ".docx")):
         return Modality.DOCUMENT
 
     return Modality.UNKNOWN
 
+
 def preprocess(msg: IncomingMessage) -> CanonicalMessage:
+    """Run preprocess."""
     processed_text = TextForms(raw_text=msg.text)
 
     # NFKC Normalization
     processed_text.nfkc_text = unicodedata.normalize("NFKC", processed_text.raw_text)
 
     # Strip invisible unicode codepoints
-    processed_text.format_stripped_text = ''.join(ch for ch in processed_text.nfkc_text if unicodedata.category(ch)[0] not in ['C', 'Cf'])
+    processed_text.format_stripped_text = "".join(
+        ch for ch in processed_text.nfkc_text if unicodedata.category(ch)[0] not in ["C", "Cf"]
+    )
 
     # Converge confusable homoglyphs into their ASCII variants
-    processed_text.confusable_skeleton = str(Text(processed_text.format_stripped_text).normalize_confusables())
+    processed_text.confusable_skeleton = str(
+        Text(processed_text.format_stripped_text).normalize_confusables()
+    )
 
     # Script profile - what writing system and its ratio used in text
     t = Text(processed_text.format_stripped_text)

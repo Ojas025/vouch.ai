@@ -66,9 +66,9 @@ RUN set -eux; \
 
 # The base image ships pip and ensurepip for build-time use; this app needs neither.
 RUN rm -rf /usr/local/lib/python3.13/site-packages/pip \
-           /usr/local/lib/python3.13/site-packages/pip-* \
-           /usr/local/lib/python3.13/ensurepip \
-           /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.13
+           /usr/local/lib/python3.13/site-packages/pip-*.dist-info \
+           /usr/local/lib/python3.13/ensurepip && \
+    rm -f /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.13
 
 USER vouch
 

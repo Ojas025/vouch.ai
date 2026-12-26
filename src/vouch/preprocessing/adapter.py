@@ -1,10 +1,8 @@
-"""
-Adapter for converting raw Telegram or Whatsapp payload into canonical MessageSubmission schema
-"""
+"""Adapter for converting raw Telegram or Whatsapp payload into canonical MessageSubmission schema."""
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from vouch.ingestion import (
@@ -14,7 +12,10 @@ from vouch.ingestion import (
 )
 from vouch.preprocessing.models import Modality
 
-def _adapt_whatsapp(raw_payload: dict[str, Any], submission_id: str, investigation_id: str) -> IncomingMessage:
+
+def _adapt_whatsapp(
+    raw_payload: dict[str, Any], submission_id: str, investigation_id: str
+) -> IncomingMessage:
     """Adapt a Meta WhatsApp Cloud API webhook payload to IncomingMessage.
 
     Expected payload shape (abbreviated):
@@ -50,7 +51,12 @@ def _adapt_whatsapp(raw_payload: dict[str, Any], submission_id: str, investigati
     metadata = value["metadata"]
 
     media: list[AttachmentMetadata] = []
-    for kind, key in (("image", "image"), ("video", "video"), ("audio", "audio"), ("document", "document")):
+    for kind, key in (
+        ("image", "image"),
+        ("video", "video"),
+        ("audio", "audio"),
+        ("document", "document"),
+    ):
         block = msg.get(key)
         if block:
             media.append(
@@ -61,7 +67,7 @@ def _adapt_whatsapp(raw_payload: dict[str, Any], submission_id: str, investigati
                     mime_type=block["mime_type"],
                     file_size_bytes=block.get("file_size", 0),
                     sha256=block.get("sha256"),
-                    status='pending'
+                    status="pending",
                 )
             )
 
@@ -83,7 +89,7 @@ def _adapt_whatsapp(raw_payload: dict[str, Any], submission_id: str, investigati
         if context.get("from") and (context.get("forwarded") or context.get("frequently_forwarded"))
         else None
     )
-    sent_at = datetime.fromtimestamp(int(msg["timestamp"]), tz=timezone.utc)
+    sent_at = datetime.fromtimestamp(int(msg["timestamp"]), tz=UTC)
 
     return IncomingMessage(
         submission_id=submission_id,
@@ -95,7 +101,7 @@ def _adapt_whatsapp(raw_payload: dict[str, Any], submission_id: str, investigati
         caption=caption,
         timestamp=sent_at,
         sent_at=sent_at,
-        received_at=datetime.now(tz=timezone.utc),
+        received_at=datetime.now(tz=UTC),
         sender_id=msg["from"],
         recipient_id=metadata["display_phone_number"],
         gateway_account_id=int(metadata["phone_number_id"]),
@@ -108,7 +114,9 @@ def _adapt_whatsapp(raw_payload: dict[str, Any], submission_id: str, investigati
     )
 
 
-def _adapt_telegram(raw_payload: dict[str, Any], submission_id: str, investigation_id: str) -> IncomingMessage:
+def _adapt_telegram(
+    raw_payload: dict[str, Any], submission_id: str, investigation_id: str
+) -> IncomingMessage:
     """Adapt a Telegram Bot API webhook update to IncomingMessage.
 
     Expected payload shape (abbreviated):
@@ -142,10 +150,15 @@ def _adapt_telegram(raw_payload: dict[str, Any], submission_id: str, investigati
                 file_name="",
                 mime_type="image/jpeg",
                 file_size_bytes=largest.get("file_size", 0),
-                status='pending'
+                status="pending",
             )
         )
-    for kind, key in (("document", "document"), ("audio", "audio"), ("voice", "voice"), ("video", "video")):
+    for kind, key in (  # noqa: SCT102
+        ("document", "document"),
+        ("audio", "audio"),
+        ("voice", "voice"),
+        ("video", "video"),
+    ):
         block = msg.get(key)
         if block:
             media.append(
@@ -155,7 +168,7 @@ def _adapt_telegram(raw_payload: dict[str, Any], submission_id: str, investigati
                     file_name=block.get("file_name", ""),
                     mime_type=block.get("mime_type", ""),
                     file_size_bytes=block.get("file_size", 0),
-                    status='pending'
+                    status="pending",
                 )
             )
 
@@ -167,7 +180,7 @@ def _adapt_telegram(raw_payload: dict[str, Any], submission_id: str, investigati
         elif origin.get("type") == "channel" and origin.get("chat"):
             forwarded_origin = str(origin["chat"]["id"])
 
-    sent_at = datetime.fromtimestamp(msg["date"], tz=timezone.utc)
+    sent_at = datetime.fromtimestamp(msg["date"], tz=UTC)
 
     return IncomingMessage(
         submission_id=submission_id,
@@ -179,7 +192,7 @@ def _adapt_telegram(raw_payload: dict[str, Any], submission_id: str, investigati
         caption=msg.get("caption", ""),
         timestamp=sent_at,
         sent_at=sent_at,
-        received_at=datetime.now(tz=timezone.utc),
+        received_at=datetime.now(tz=UTC),
         sender_id=str(msg["from"]["id"]) if msg.get("from") else "",
         recipient_id=str(msg["chat"]["id"]),
         gateway_account_id=int(msg["chat"]["id"]),
@@ -191,7 +204,10 @@ def _adapt_telegram(raw_payload: dict[str, Any], submission_id: str, investigati
         media=media,
     )
 
-def _adapt_web(raw_payload: dict[str, Any], submission_id: str, investigation_id: str) -> IncomingMessage:
+
+def _adapt_web(
+    raw_payload: dict[str, Any], submission_id: str, investigation_id: str
+) -> IncomingMessage:
     """Adapt a web investigation request to IncomingMessage.
 
     Expected payload shape (abbreviated):
@@ -203,7 +219,13 @@ def _adapt_web(raw_payload: dict[str, Any], submission_id: str, investigation_id
     """
     attachments = [
         AttachmentMetadata(
-            kind=Modality.APK if att.get("mime_type") == "application/vnd.android.package-archive" else (Modality.IMAGE if att.get("mime_type", "").startswith("image/") else Modality.DOCUMENT),
+            kind=Modality.APK
+            if att.get("mime_type") == "application/vnd.android.package-archive"
+            else (
+                Modality.IMAGE
+                if att.get("mime_type", "").startswith("image/")
+                else Modality.DOCUMENT
+            ),
             file_id=att.get("file_id", att.get("artifact_id", "")),
             file_name=att.get("file_name", ""),
             mime_type=att.get("mime_type", ""),
@@ -216,7 +238,7 @@ def _adapt_web(raw_payload: dict[str, Any], submission_id: str, investigation_id
         for att in raw_payload.get("attachments", [])
     ]
 
-    sent_at = datetime.now(tz=timezone.utc)
+    sent_at = datetime.now(tz=UTC)
 
     return IncomingMessage(
         submission_id=submission_id,
@@ -228,7 +250,7 @@ def _adapt_web(raw_payload: dict[str, Any], submission_id: str, investigation_id
         caption="",
         timestamp=sent_at,
         sent_at=sent_at,
-        received_at=datetime.now(tz=timezone.utc),
+        received_at=datetime.now(tz=UTC),
         sender_id="",
         recipient_id="",
         gateway_account_id=0,
@@ -240,7 +262,8 @@ def _adapt_web(raw_payload: dict[str, Any], submission_id: str, investigation_id
         media=attachments,
     )
 
-def adapt(channel: str, submission_id: str, investigation_id: str, payload: Any) -> IncomingMessage:
+
+def adapt(channel: str, submission_id: str, investigation_id: str, payload: Any) -> IncomingMessage:  # noqa: ANN401
     """Dispatch on the event's channel.
 
     Anything that is not a supported provider channel is rejected loudly:
@@ -248,16 +271,14 @@ def adapt(channel: str, submission_id: str, investigation_id: str, payload: Any)
     an opaque KeyError (or silently misparse a payload that happens to carry
     the same keys).
     """
-
     try:
         if channel == "whatsapp":
             return _adapt_whatsapp(payload, submission_id, investigation_id)
-        elif channel == "telegram":
+        if channel == "telegram":  # noqa: SCT102
             return _adapt_telegram(payload, submission_id, investigation_id)
-        elif channel == "web":
+        if channel == "web":  # noqa: SCT102
             return _adapt_web(payload, submission_id, investigation_id)
-        else:
-            raise ValueError(f"unsupported channel: {channel}")
+        raise ValueError(f"unsupported channel: {channel}")  # noqa: SCT102
     except ValueError:
         raise
     except (KeyError, IndexError, TypeError) as exc:

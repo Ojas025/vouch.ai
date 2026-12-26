@@ -1,0 +1,1 @@
+"""Provide agent skill resources."""

@@ -1,9 +1,15 @@
+"""Provide the config module."""
+
 from pathlib import Path
+from typing import Any
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+
 class Settings(BaseSettings):
+    """Represent Settings."""
+
     postgres_url: str = ""
     redis_url: str = ""
 
@@ -22,7 +28,7 @@ class Settings(BaseSettings):
     abuse_ch_auth_key: str = ""
 
     virustotal_api_key: str = ""
-    urlscan_api_key: str = ""   # urlscan free tier works unauthenticated
+    urlscan_api_key: str = ""  # urlscan free tier works unauthenticated
 
     minio_access_key_id: str = Field(default="", alias="MINIO_ACCESS_KEY_ID")
     minio_secret_access_key: str = Field(default="", alias="MINIO_SECRET_ACCESS_KEY")
@@ -68,7 +74,8 @@ class Settings(BaseSettings):
         populate_by_name=True,
     )
 
-    def set(self, key: str, value) -> None:
+    def set(self, key: str, value: Any) -> None:  # noqa: ANN401
+        """Implement the set operation."""
         setattr(self, key, value)
 
 

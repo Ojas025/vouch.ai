@@ -1,4 +1,7 @@
-from datetime import datetime, timezone
+"""Provide the test preprocessing module."""
+
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -9,8 +12,8 @@ from vouch.preprocessing.preprocess import get_media_kind, preprocess
 
 
 def _make_message(text: str, media: list[AttachmentMetadata] | None = None) -> IncomingMessage:
-    now = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
-    return IncomingMessage(
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    return IncomingMessage(  # noqa: SCT103
         submission_id="sub-1",
         channel=Channel.WHATSAPP,
         investigation_id="inv-1",
@@ -30,8 +33,9 @@ def _make_message(text: str, media: list[AttachmentMetadata] | None = None) -> I
 
 
 def test_preprocess_normalizes_nfkc_strips_invisible_chars_and_folds_confusables() -> None:
-    # Fullwidth "Ａ", zero-width space "\u200b", bell control char "\x07", Cyrillic "а" (U+0430).
-    raw = "Ａ\u200b\x07p\u0430y"
+    # Fullwidth "Ａ", zero-width space "\u200b", bell control char "\x07", Cyrillic "а" (U+0430).  # noqa: RUF003
+    """Run test preprocess normalizes nfkc strips invisible chars and folds confusables."""
+    raw = "Ａ\u200b\x07p\u0430y"  # noqa: RUF001
 
     result = preprocess(_make_message(raw))
 
@@ -43,7 +47,8 @@ def test_preprocess_normalizes_nfkc_strips_invisible_chars_and_folds_confusables
 
 
 def test_preprocess_detects_mixed_script_and_records_script_profile() -> None:
-    # Latin "pay" mixed with Cyrillic "а" (U+0430) and "р" (U+0440).
+    # Latin "pay" mixed with Cyrillic "а" (U+0430) and "р" (U+0440).  # noqa: RUF003
+    """Run test preprocess detects mixed script and records script profile."""
     msg = _make_message("p\u0430y\u0440al")
 
     result = preprocess(msg)
@@ -54,6 +59,7 @@ def test_preprocess_detects_mixed_script_and_records_script_profile() -> None:
 
 
 def test_preprocess_marks_single_script_text_as_not_mixed() -> None:
+    """Run test preprocess marks single script text as not mixed."""
     result = preprocess(_make_message("plain ascii text"))
 
     assert result.text_forms.mixed_script is False
@@ -61,6 +67,7 @@ def test_preprocess_marks_single_script_text_as_not_mixed() -> None:
 
 
 def test_extract_entities_extracts_and_normalizes_all_supported_types() -> None:
+    """Run test extract entities extracts and normalizes all supported types."""
     text = (
         "Send INR 1,500.50 to PayUser@OKAXIS using IFSC SBIN0001234, "
         "email Help.Desk@Example.COM, or visit https://example.com/verify?ref=42"
@@ -77,6 +84,7 @@ def test_extract_entities_extracts_and_normalizes_all_supported_types() -> None:
 
 
 def test_extract_entities_does_not_emit_duplicate_upi_for_email() -> None:
+    """Run test extract entities does not emit duplicate upi for email."""
     entities = extract_entities("Contact security@bank.example for details.")
 
     email_entities = [e for e in entities if e.type == EntityType.EMAIL]
@@ -87,6 +95,7 @@ def test_extract_entities_does_not_emit_duplicate_upi_for_email() -> None:
 
 
 def test_extract_entities_strips_trailing_url_punctuation_preserving_path_and_query() -> None:
+    """Run test extract entities strips trailing url punctuation preserving path and query."""
     text = "Check (https://example.com/path/to?a=1&b=2)., then stop!"
 
     entities = extract_entities(text)
@@ -114,10 +123,12 @@ def test_extract_entities_strips_trailing_url_punctuation_preserving_path_and_qu
 def test_get_media_kind_maps_supported_and_unknown_types(
     file_name: str, mime_type: str, expected: Modality
 ) -> None:
+    """Run test get media kind maps supported and unknown types."""
     assert get_media_kind(file_name, mime_type) is expected
 
 
 def test_preprocess_populates_modalities_and_entities_on_canonical_message() -> None:
+    """Run test preprocess populates modalities and entities on canonical message."""
     media = [
         AttachmentMetadata(
             kind=Modality.UNKNOWN,
@@ -145,6 +156,7 @@ def test_preprocess_populates_modalities_and_entities_on_canonical_message() -> 
 
 
 def test_preprocess_empty_text_returns_valid_canonical_message() -> None:
+    """Run test preprocess empty text returns valid canonical message."""
     result = preprocess(_make_message(""))
 
     assert result.submission_id == "sub-1"
@@ -154,6 +166,7 @@ def test_preprocess_empty_text_returns_valid_canonical_message() -> None:
 
 
 def test_extract_entities_sets_text_source_field() -> None:
+    """Run test extract entities sets text source field."""
     entities = extract_entities("Pay ₹250 to alice@upi")
 
     assert entities
@@ -161,6 +174,7 @@ def test_extract_entities_sets_text_source_field() -> None:
 
 
 def test_preprocess_duplicate_attachment_ids_keep_last_modality() -> None:
+    """Run test preprocess duplicate attachment ids keep last modality."""
     media = [
         AttachmentMetadata(
             kind=Modality.UNKNOWN,
@@ -184,20 +198,21 @@ def test_preprocess_duplicate_attachment_ids_keep_last_modality() -> None:
 
 
 class _FakeEntityExtractor:
-    def __init__(self, response=None, error: Exception | None = None) -> None:
+    def __init__(self, response: object = None, error: Exception | None = None) -> None:
         self._response = response
         self._error = error
 
-    async def ainvoke(self, messages):
+    async def ainvoke(self, messages: Any) -> Any:  # noqa: ANN401
         if self._error is not None:
             raise self._error
-        return self._response
+        return self._response  # noqa: SCT102
 
 
 @pytest.mark.asyncio
 async def test_llm_extraction_adds_only_grounded_non_duplicate_entities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test llm extraction adds only grounded non duplicate entities."""
     import vouch.preprocessing.preprocess as preprocess_module
     from vouch.preprocessing.models import ExtractedEntity
     from vouch.preprocessing.preprocess import ExtractorOutput, extract_entities_using_llm
@@ -206,12 +221,20 @@ async def test_llm_extraction_adds_only_grounded_non_duplicate_entities(
     canonical = preprocess(_make_message(text))
     fake_output = ExtractorOutput(
         entities=[
-            ExtractedEntity(type=EntityType.UPI_VPA, extracted_value="bob@UPI", source_field="text"),
-            ExtractedEntity(type=EntityType.PHONE, extracted_value="+91-9876543210", source_field="text"),
-            ExtractedEntity(type=EntityType.PHONE, extracted_value="+91-0000000000", source_field="text"),
+            ExtractedEntity(
+                type=EntityType.UPI_VPA, extracted_value="bob@UPI", source_field="text"
+            ),
+            ExtractedEntity(
+                type=EntityType.PHONE, extracted_value="+91-9876543210", source_field="text"
+            ),
+            ExtractedEntity(
+                type=EntityType.PHONE, extracted_value="+91-0000000000", source_field="text"
+            ),
         ]
     )
-    monkeypatch.setattr(preprocess_module, "entity_extractor", _FakeEntityExtractor(response=fake_output))
+    monkeypatch.setattr(
+        preprocess_module, "entity_extractor", _FakeEntityExtractor(response=fake_output)
+    )
 
     await extract_entities_using_llm(text, canonical)
 
@@ -225,7 +248,9 @@ async def test_llm_extraction_adds_only_grounded_non_duplicate_entities(
 async def test_llm_extraction_raises_on_malformed_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test llm extraction raises on malformed output."""
     from pydantic import ValidationError
+
     import vouch.preprocessing.preprocess as preprocess_module
     from vouch.preprocessing.preprocess import extract_entities_using_llm
 
@@ -244,6 +269,7 @@ async def test_llm_extraction_raises_on_malformed_output(
 async def test_llm_extraction_propagates_provider_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test llm extraction propagates provider failure."""
     import vouch.preprocessing.preprocess as preprocess_module
     from vouch.preprocessing.preprocess import extract_entities_using_llm
 

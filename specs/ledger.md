@@ -17,7 +17,7 @@
 	- Provenance information (who created it, when, etc.)
 	- A reference to the evidence it supersedes (if any)
 	- Evidence payload
-- Add evidence relationships instead of just superseeds: 
+- Add evidence relationships instead of just superseeds:
 	- `supersedes`: evidence item A supersedes evidence item B
 	- `supports`: evidence item A supports evidence item B
 	- `contradicts`: evidence item A contradicts evidence item B

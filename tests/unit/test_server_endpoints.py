@@ -36,22 +36,23 @@ import hashlib
 import json
 import string
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
-from hypothesis import given, settings, strategies as st
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 # Adapt this import to the actual module containing the FastAPI app/routes.
 from vouch.api import server as api
-
 
 WHATSAPP_PATH = "/v1/webhook/whatsapp"
 TELEGRAM_PATH = "/v1/webhook/telegram"
 WEB_PATH = "/v1/investigate"
 
 WHATSAPP_SIGNATURE_HEADER = "X-Hub-Signature-256"
-TELEGRAM_SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"
+TELEGRAM_SECRET_HEADER = "X-Telegram-Bot-Api-Secret-Token"  # noqa: S105
 
 # This is an API request example, not a model-generated fixture. Keep it in
 # sync with the documented WebInvestigationRequest contract.
@@ -74,7 +75,7 @@ def _ingestion_result(*, is_duplicate: bool = False) -> SimpleNamespace:
     )
 
 
-def _whatsapp_message_payload(message_id: str) -> dict:
+def _whatsapp_message_payload(message_id: str) -> dict:  # ty: ignore[missing-type-argument]
     """Build a representative Meta WhatsApp Cloud API message webhook."""
     return {
         "object": "whatsapp_business_account",
@@ -113,8 +114,8 @@ def _whatsapp_message_payload(message_id: str) -> dict:
     }
 
 
-def _whatsapp_status_payload() -> dict:
-    """A delivery/read status is a valid WhatsApp webhook, not an input error."""
+def _whatsapp_status_payload() -> dict:  # ty: ignore[missing-type-argument]
+    """Confirm that a delivery/read status is a valid WhatsApp webhook."""
     return {
         "object": "whatsapp_business_account",
         "entry": [
@@ -145,7 +146,7 @@ def _whatsapp_status_payload() -> dict:
     }
 
 
-def _telegram_payload(update_id: int) -> dict:
+def _telegram_payload(update_id: int) -> dict:  # ty: ignore[missing-type-argument]
     return {
         "update_id": update_id,
         "message": {
@@ -163,7 +164,7 @@ def _post_raw(
     *,
     header_name: str,
     header_value: str = "test-provider-secret",
-):
+) -> Any:  # noqa: ANN401
     return client.post(
         path,
         content=body,
@@ -176,6 +177,7 @@ def _post_raw(
 
 @pytest.fixture(autouse=True)
 def provider_account_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run provider account config."""
     monkeypatch.setattr(api.settings, "whatsapp_phone_number_id", WHATSAPP_ACCOUNT_ID)
     monkeypatch.setattr(api.settings, "telegram_account_id", TELEGRAM_ACCOUNT_ID)
 
@@ -184,28 +186,32 @@ def provider_account_config(monkeypatch: pytest.MonkeyPatch) -> None:
 def client() -> TestClient:
     # Not used as a context manager: these are isolated route tests and should
     # not start real database/Redis resources via application lifespan hooks.
+    """Run client."""
     return TestClient(api.app, raise_server_exceptions=False)
 
 
 @pytest.fixture
 def ingestion_mock(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Run ingestion mock."""
     mock = AsyncMock(return_value=_ingestion_result())
     monkeypatch.setattr(api.ingestion_service, "ingest", mock)
-    return mock
+    return mock  # noqa: SCT103
 
 
 @pytest.fixture
 def whatsapp_verifier(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Run whatsapp verifier."""
     verifier = Mock(return_value=True)
     monkeypatch.setattr(api, "verify_whatsapp_signature", verifier)
-    return verifier
+    return verifier  # noqa: SCT103
 
 
 @pytest.fixture
 def telegram_verifier(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Run telegram verifier."""
     verifier = Mock(return_value=True)
     monkeypatch.setattr(api, "verify_telegram_token", verifier)
-    return verifier
+    return verifier  # noqa: SCT103
 
 
 # ---------------------------------------------------------------------------
@@ -247,6 +253,7 @@ def test_web_response_reflects_ingestion_result(
     ingestion_mock: AsyncMock,
     is_duplicate: bool,
 ) -> None:
+    """Run test web response reflects ingestion result."""
     ingestion_mock.return_value = _ingestion_result(is_duplicate=is_duplicate)
 
     response = client.post(WEB_PATH, json=WEB_REQUEST)
@@ -269,6 +276,7 @@ def test_whatsapp_accepts_valid_meta_message_and_dispatches_raw_body_digest(
     ingestion_mock: AsyncMock,
     whatsapp_verifier: Mock,
 ) -> None:
+    """Run test whatsapp accepts valid meta message and dispatches raw body digest."""
     payload = _whatsapp_message_payload("wamid.contract-001")
     # Deliberately non-canonical JSON formatting. The provider digest contract
     # is over the exact bytes received, not a re-serialized object.
@@ -310,6 +318,7 @@ def test_whatsapp_rejects_missing_or_invalid_signature(
     monkeypatch: pytest.MonkeyPatch,
     header_value: str | None,
 ) -> None:
+    """Run test whatsapp rejects missing or invalid signature."""
     verifier = Mock(return_value=False)
     monkeypatch.setattr(api, "verify_whatsapp_signature", verifier)
 
@@ -335,6 +344,7 @@ def test_whatsapp_authentication_precedes_json_parsing(
     ingestion_mock: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test whatsapp authentication precedes json parsing."""
     monkeypatch.setattr(api, "verify_whatsapp_signature", Mock(return_value=False))
 
     response = client.post(
@@ -358,9 +368,7 @@ def test_whatsapp_authentication_precedes_json_parsing(
         json.dumps({"entry": []}).encode(),
         json.dumps({"entry": [{"changes": []}]}).encode(),
         json.dumps({"entry": [{"changes": [{"value": {}}]}]}).encode(),
-        json.dumps(
-            {"entry": [{"changes": [{"value": {"messages": []}}]}]}
-        ).encode(),
+        json.dumps({"entry": [{"changes": [{"value": {"messages": []}}]}]}).encode(),
     ],
 )
 def test_whatsapp_rejects_malformed_or_incomplete_message_payloads(
@@ -369,6 +377,7 @@ def test_whatsapp_rejects_malformed_or_incomplete_message_payloads(
     whatsapp_verifier: Mock,
     body: bytes,
 ) -> None:
+    """Run test whatsapp rejects malformed or incomplete message payloads."""
     response = _post_raw(
         client,
         WHATSAPP_PATH,
@@ -386,6 +395,7 @@ def test_whatsapp_rejects_invalid_message_ids_after_accepting_valid_provider_sha
     whatsapp_verifier: Mock,
 ) -> None:
     # Positive control: this same provider envelope must be recognized first.
+    """Run test whatsapp rejects invalid message ids after accepting valid provider shape."""
     valid_payload = _whatsapp_message_payload("wamid.valid-control")
     valid_response = client.post(
         WHATSAPP_PATH,
@@ -440,6 +450,7 @@ def test_telegram_accepts_valid_update_and_dispatches_raw_body_digest(
     ingestion_mock: AsyncMock,
     telegram_verifier: Mock,
 ) -> None:
+    """Run test telegram accepts valid update and dispatches raw body digest."""
     payload = _telegram_payload(731)
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
@@ -479,6 +490,7 @@ def test_telegram_rejects_missing_or_invalid_secret_token(
     monkeypatch: pytest.MonkeyPatch,
     header_value: str | None,
 ) -> None:
+    """Run test telegram rejects missing or invalid secret token."""
     verifier = Mock(return_value=False)
     monkeypatch.setattr(api, "verify_telegram_token", verifier)
 
@@ -500,6 +512,7 @@ def test_telegram_authentication_precedes_json_parsing(
     ingestion_mock: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test telegram authentication precedes json parsing."""
     monkeypatch.setattr(api, "verify_telegram_token", Mock(return_value=False))
 
     response = client.post(
@@ -519,6 +532,7 @@ def test_telegram_rejects_malformed_or_incomplete_payloads(
     telegram_verifier: Mock,
     body: bytes,
 ) -> None:
+    """Run test telegram rejects malformed or incomplete payloads."""
     response = _post_raw(
         client,
         TELEGRAM_PATH,
@@ -535,8 +549,9 @@ def test_telegram_rejects_non_integer_update_ids(
     client: TestClient,
     ingestion_mock: AsyncMock,
     telegram_verifier: Mock,
-    update_id,
+    update_id: Any,  # noqa: ANN401
 ) -> None:
+    """Run test telegram rejects non integer update ids."""
     response = client.post(
         TELEGRAM_PATH,
         json={"update_id": update_id, "message": {"text": "hello"}},
@@ -552,6 +567,7 @@ def test_telegram_ingestion_failure_is_not_reported_as_accepted(
     ingestion_mock: AsyncMock,
     telegram_verifier: Mock,
 ) -> None:
+    """Run test telegram ingestion failure is not reported as accepted."""
     ingestion_mock.side_effect = RuntimeError("storage unavailable")
 
     response = client.post(
@@ -572,19 +588,21 @@ def test_web_endpoint_dispatches_valid_request_with_canonical_payload_digest(
     client: TestClient,
     ingestion_mock: AsyncMock,
 ) -> None:
+    """Run test web endpoint dispatches valid request with canonical payload digest."""
     response = client.post(WEB_PATH, json=WEB_REQUEST)
 
     assert response.status_code == 202
-    args = ingestion_mock.await_args.args
-    kwargs = ingestion_mock.await_args.kwargs
+    args = ingestion_mock.await_args.args  # ty: ignore[missing-union-attribute]
+    kwargs = ingestion_mock.await_args.kwargs  # ty: ignore[missing-union-attribute]
 
     assert kwargs == {}
+
     assert args[0:3] == ("web", WEB_ACCOUNT_ID, WEB_REQUEST["event_id"])
     assert args[3]["event_id"] == WEB_REQUEST["event_id"]
     assert args[3]["message"] == WEB_REQUEST["message"]
-    assert args[4] == hashlib.sha256(
-        json.dumps(args[3], sort_keys=True).encode("utf-8")
-    ).hexdigest()
+    assert (
+        args[4] == hashlib.sha256(json.dumps(args[3], sort_keys=True).encode("utf-8")).hexdigest()
+    )
     assert args[5] is None
 
 
@@ -592,6 +610,7 @@ def test_web_endpoint_rejects_missing_event_id_before_ingestion(
     client: TestClient,
     ingestion_mock: AsyncMock,
 ) -> None:
+    """Run test web endpoint rejects missing event id before ingestion."""
     response = client.post(
         WEB_PATH,
         json={"message": WEB_REQUEST["message"]},
@@ -605,8 +624,9 @@ def test_web_endpoint_rejects_missing_event_id_before_ingestion(
 def test_web_endpoint_rejects_invalid_event_ids(
     client: TestClient,
     ingestion_mock: AsyncMock,
-    event_id,
+    event_id: Any,  # noqa: ANN401
 ) -> None:
+    """Run test web endpoint rejects invalid event ids."""
     response = client.post(
         WEB_PATH,
         json={"event_id": event_id, "message": WEB_REQUEST["message"]},
@@ -620,8 +640,9 @@ def test_web_endpoint_rejects_invalid_event_ids(
 def test_web_endpoint_rejects_missing_or_empty_message(
     client: TestClient,
     ingestion_mock: AsyncMock,
-    message,
+    message: Any,  # noqa: ANN401
 ) -> None:
+    """Run test web endpoint rejects missing or empty message."""
     response = client.post(
         WEB_PATH,
         json={"event_id": "web-event-invalid", "message": message},
@@ -637,6 +658,7 @@ def test_web_endpoint_rejects_malformed_json(
     ingestion_mock: AsyncMock,
     body: bytes,
 ) -> None:
+    """Run test web endpoint rejects malformed json."""
     response = client.post(
         WEB_PATH,
         content=body,
@@ -651,6 +673,7 @@ def test_web_endpoint_maps_ingestion_failure_to_generic_500(
     client: TestClient,
     ingestion_mock: AsyncMock,
 ) -> None:
+    """Run test web endpoint maps ingestion failure to generic 500."""
     ingestion_mock.side_effect = RuntimeError("sensitive database detail")
 
     response = client.post(WEB_PATH, json=WEB_REQUEST)
@@ -689,8 +712,9 @@ def test_webhook_ingestion_failure_returns_server_error(
     path: str,
     header_name: str,
     validator_name: str,
-    payload: dict,
+    payload: dict,  # ty: ignore[missing-type-argument]
 ) -> None:
+    """Run test webhook ingestion failure returns server error."""
     monkeypatch.setattr(api, validator_name, Mock(return_value=True))
     ingestion_mock.side_effect = RuntimeError("storage unavailable")
 
@@ -814,13 +838,13 @@ def test_property_web_request_is_forwarded_and_digest_matches_normalized_payload
         )
 
     assert response.status_code == 202
-    args = ingestion.await_args.args
+    args = ingestion.await_args.args  # ty: ignore[missing-union-attribute]
     assert args[0:3] == ("web", WEB_ACCOUNT_ID, event_id)
     assert args[3]["event_id"] == event_id
     assert args[3]["message"] == message
-    assert args[4] == hashlib.sha256(
-        json.dumps(args[3], sort_keys=True).encode("utf-8")
-    ).hexdigest()
+    assert (
+        args[4] == hashlib.sha256(json.dumps(args[3], sort_keys=True).encode("utf-8")).hexdigest()
+    )
     assert args[5] is None
 
 

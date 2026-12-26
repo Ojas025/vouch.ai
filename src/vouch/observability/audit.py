@@ -5,7 +5,7 @@ cannot drift between call sites. Nothing here is tamper-proof or non-repudiable.
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, NamedTuple
 
@@ -128,9 +128,10 @@ class Auditor:
     """Single emission point for audit records."""
 
     def __init__(self, logger: logging.Logger | None = None) -> None:
+        """Initialize the   init   instance."""
         self._logger = logger if logger is not None else get_audit_logger()
         # Only when unconfigured: otherwise the INFO milestones drop at WARNING.
-        if self._logger.level == logging.NOTSET:
+        if self._logger.level == logging.NOTSET:  # noqa: SCT101
             self._logger.setLevel(AUDIT_LOGGER_LEVEL)
 
     def emit(
@@ -165,7 +166,7 @@ class Auditor:
             record = ToolCallAuditRecord(
                 event=event,
                 audit_event_id=str(uuid7()),
-                occurred_at=datetime.now(timezone.utc),
+                occurred_at=datetime.now(UTC),
                 tool_call_id=tool_call_id,
                 tool_name=tool_name,
                 tool_side_effects=tool_side_effects,
@@ -196,19 +197,21 @@ class Auditor:
 
             return self._delivery_status()
 
-        except Exception:
+        except Exception:  # noqa: BLE001
             # Silent by design: auditing must not decide whether a tool call succeeds.
             return AuditEmitStatus.FAILED
 
     def _to_payload(self, record: ToolCallAuditRecord) -> dict[str, Any]:
         # Not redundant with the formatter: this is the only pass on the emit thread.
-        return {k: sanitize(v) for k, v in record.model_dump(mode="json", exclude_none=True).items()}
+        return {
+            k: sanitize(v) for k, v in record.model_dump(mode="json", exclude_none=True).items()
+        }
 
     def _delivery_status(self) -> AuditEmitStatus:
         """Whether the record was queued for the listener or handled inline."""
         root = logging.getLogger()
         queued = any(h.name == QUEUE_HANDLER_NAME for h in root.handlers)
-        return AuditEmitStatus.ENQUEUED if queued else AuditEmitStatus.EMBEDDED
+        return AuditEmitStatus.ENQUEUED if queued else AuditEmitStatus.EMBEDDED  # noqa: SCT103
 
 
 #: Process-wide auditor. Stateless, so a single instance is safe to share.

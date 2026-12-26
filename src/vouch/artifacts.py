@@ -1,14 +1,16 @@
+"""Provide the artifacts module."""
+
 import asyncio
 import base64
 import hashlib
 import hmac
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
-from dataclasses import dataclass
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from vouch.db.models import Artifacts, Entities, EntityAcquisitions
 from vouch.logger import get_logger
@@ -22,11 +24,15 @@ MAX_ARTIFACT_SIZE_BYTES = 25 * 1024 * 1024
 
 
 class ArtifactValidationError(ValueError):
+    """Represent ArtifactValidationError."""
+
     pass
 
 
 @dataclass(frozen=True)
 class AcquiredArtifact:
+    """Represent AcquiredArtifact."""
+
     path: Path
     file_name: str
     mime_type: str
@@ -35,11 +41,14 @@ class AcquiredArtifact:
 
     @property
     def file_size_bytes(self) -> int:
+        """Implement the file size bytes operation."""
         return self.path.stat().st_size
 
 
 @dataclass(frozen=True)
 class PersistedArtifact:
+    """Represent PersistedArtifact."""
+
     artifact_id: UUID
     sha256_digest: str
     storage_uri: str
@@ -47,6 +56,7 @@ class PersistedArtifact:
 
 
 def validate_acquired_artifact(artifact: AcquiredArtifact) -> AcquiredArtifact:
+    """Run validate acquired artifact."""
     if not artifact.path.is_file():
         raise ArtifactValidationError("artifact file is missing")
 
@@ -90,9 +100,7 @@ async def persist_acquired_artifact(
     digest = await asyncio.to_thread(_file_digest, artifact.path)
 
     async with session_factory() as session:
-        existing = await session.scalar(
-            select(Artifacts).where(Artifacts.sha256_digest == digest)
-        )
+        existing = await session.scalar(select(Artifacts).where(Artifacts.sha256_digest == digest))
         if existing is not None:
             return PersistedArtifact(
                 existing.artifact_id,
@@ -104,31 +112,30 @@ async def persist_acquired_artifact(
     storage_uri = await upload_file(artifact.path)
 
     try:
-        async with session_factory() as session:
-            async with session.begin():
-                stmt = (
-                    insert(Artifacts)
-                    .values(
-                        artifact_id=uuid7(),
-                        sha256_digest=digest,
-                        storage_uri=storage_uri,
-                        modality=modality,
-                        mime_type=artifact.mime_type,
-                        file_size_bytes=artifact.file_size_bytes,
-                        file_name=artifact.file_name,
-                        status="stored",
-                    )
-                    .on_conflict_do_nothing(index_elements=["sha256_digest"])
-                    .returning(Artifacts)
+        async with session_factory() as session, session.begin():
+            stmt = (
+                insert(Artifacts)
+                .values(
+                    artifact_id=uuid7(),
+                    sha256_digest=digest,
+                    storage_uri=storage_uri,
+                    modality=modality,
+                    mime_type=artifact.mime_type,
+                    file_size_bytes=artifact.file_size_bytes,
+                    file_name=artifact.file_name,
+                    status="stored",
                 )
-                persisted = (await session.execute(stmt)).scalar_one_or_none()
+                .on_conflict_do_nothing(index_elements=["sha256_digest"])
+                .returning(Artifacts)
+            )
+            persisted = (await session.execute(stmt)).scalar_one_or_none()
 
+            if persisted is None:
+                persisted = await session.scalar(
+                    select(Artifacts).where(Artifacts.sha256_digest == digest)
+                )
                 if persisted is None:
-                    persisted = await session.scalar(
-                        select(Artifacts).where(Artifacts.sha256_digest == digest)
-                    )
-                    if persisted is None:
-                        raise RuntimeError("artifact persistence race lost without canonical row")
+                    raise RuntimeError("artifact persistence race lost without canonical row")
     except Exception:
         object_key = _storage_object_key(storage_uri)
         try:
@@ -139,7 +146,7 @@ async def persist_acquired_artifact(
                 extra={"event": "artifact.cleanup_failed", "object_key": object_key},
                 exc_info=True,
             )
-        raise
+        raise  # noqa: SCT102
 
     return PersistedArtifact(
         persisted.artifact_id,
@@ -151,7 +158,7 @@ async def persist_acquired_artifact(
 
 def _storage_object_key(storage_uri: str) -> str:
     parts = storage_uri.split("/", 3)
-    return parts[3] if storage_uri.startswith("s3://") and len(parts) == 4 else storage_uri
+    return parts[3] if storage_uri.startswith("s3://") and len(parts) == 4 else storage_uri  # noqa: SCT103
 
 
 def _file_digest(file_path: Path) -> str:
@@ -160,7 +167,7 @@ def _file_digest(file_path: Path) -> str:
     with file_path.open("rb") as file:
         for chunk in iter(lambda: file.read(8192), b""):
             hasher.update(chunk)
-    return hasher.hexdigest()
+    return hasher.hexdigest()  # noqa: SCT102
 
 
 async def persist_artifact(
@@ -176,6 +183,7 @@ async def persist_artifact(
     source_entity_id: UUID | None = None,
     node_execution_id: UUID | None = None,
 ) -> UUID:
+    """Run persist artifact."""
     data = await asyncio.to_thread(file_path.read_bytes)
     digest = hashlib.sha256(data).hexdigest()
     file_size_bytes = len(data)

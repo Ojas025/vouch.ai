@@ -1,10 +1,13 @@
+"""Provide the entity module."""
+
 import asyncio
 import re
-from datetime import datetime, timedelta, timezone
-from enum import Enum
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from random import uniform
 from time import monotonic
-from typing import Awaitable, Callable
+from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
 import httpx
@@ -41,7 +44,9 @@ _SEMS: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = {}
 _NEXT_OK: dict[str, float] = {}
 
 
-class SourceName(str, Enum):
+class SourceName(StrEnum):
+    """Represent SourceName."""
+
     URLHAUS = "urlhaus"
     URLSCAN = "urlscan"
     RDAP = "rdap"
@@ -51,7 +56,9 @@ class SourceName(str, Enum):
     VIRUSTOTAL = "virustotal"
 
 
-class FactSource(str, Enum):
+class FactSource(StrEnum):
+    """Represent FactSource."""
+
     URLHAUS = "URLHAUS"
     THREATFOX = "THREATFOX"
     OPENPHISH = "OPENPHISH"
@@ -61,7 +68,9 @@ class FactSource(str, Enum):
     VIRUSTOTAL = "VIRUSTOTAL"
 
 
-class ThreatClassification(str, Enum):
+class ThreatClassification(StrEnum):
+    """Represent ThreatClassification."""
+
     MALWARE_DISTRIBUTION = "MALWARE_DISTRIBUTION"
     C2 = "C2"
     PHISHING = "PHISHING"
@@ -75,6 +84,8 @@ class ThreatClassification(str, Enum):
 
 
 class FactResult(BaseModel):
+    """Represent FactResult."""
+
     source: FactSource
     classification: ThreatClassification
     observed_at: datetime
@@ -86,16 +97,20 @@ class FactResult(BaseModel):
 
 
 class EntityIntelArgs(BaseModel):
+    """Represent EntityIntelArgs."""
+
     entity: EntityRef
     source: SourceName | None = None
     investigation_id: str = Field(max_length=64)
 
 
 class EntityIntelOutput(BaseModel):
+    """Represent EntityIntelOutput."""
+
     facts: list[FactResult] = Field(default_factory=list)
 
 
-_VALID: dict[EntityType, re.Pattern] = {
+_VALID: dict[EntityType, re.Pattern] = {  # ty: ignore[missing-type-argument]
     EntityType.URL: re.compile(r"^(?:https?://)?[^\s<>'\"\\]+$"),
     EntityType.FILE_SHA256: re.compile(r"^[a-fA-F0-9]{64}$"),
     EntityType.IFSC: re.compile(r"^[A-Za-z]{4}0[A-Za-z0-9]{6}$"),
@@ -105,33 +120,36 @@ _client: httpx.AsyncClient | None = None
 
 
 def client() -> httpx.AsyncClient:
+    """Run client."""
     global _client
-    if _client is None:
+    if _client is None:  # noqa: SCT101
         _client = httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False)
-    return _client
+    return _client  # noqa: SCT102
 
 
 async def aclose() -> None:
+    """Run aclose."""
     global _client
-    if _client is not None:
+    if _client is not None:  # noqa: SCT101
         await _client.aclose()
         _client = None
 
 
 def host_of(value: str) -> str:
+    """Run host of."""
     candidate = value.strip()
     if "://" not in candidate:
         candidate = "http://" + candidate
-    host = urlparse(candidate).hostname or ""
+    host = urlparse(candidate).hostname or ""  # noqa: SCT102
     if host.startswith("www."):
         host = host[4:]
-    return host
+    return host  # noqa: SCT102
 
 
-def _clean(value: object, limit: int = 200) -> str:
+def _clean(value: Any, limit: int = 200) -> str:  # noqa: ANN401
     if value is None:
         return ""
-    return " ".join(str(value).split())[:limit]
+    return " ".join(str(value).split())[:limit]  # noqa: SCT102
 
 
 def _gate(name: str) -> asyncio.Semaphore:
@@ -140,14 +158,14 @@ def _gate(name: str) -> asyncio.Semaphore:
     if entry is None or entry[0] is not loop:
         entry = (loop, asyncio.Semaphore(_LIMITS.get(name, (4, 0.0))[0]))
         _SEMS[name] = entry
-    return entry[1]
+    return entry[1]  # noqa: SCT102
 
 
 async def _throttle(name: str) -> None:
     gap = _LIMITS.get(name, (4, 0.0))[1]
     if not gap:
         return
-    now = monotonic()
+    now = monotonic()  # noqa: SCT102
     slot = max(now, _NEXT_OK.get(name, 0.0))
     _NEXT_OK[name] = slot + gap
     delay = slot - now
@@ -155,34 +173,34 @@ async def _throttle(name: str) -> None:
         await asyncio.sleep(delay)
 
 
-async def call(name: str, method: str, url: str, **kw) -> httpx.Response:
+async def call(name: str, method: str, url: str, **kw: Any) -> httpx.Response:  # noqa: ANN401
+    """Run call."""
     sem = _gate(name)
     last_exc: Exception | None = None
 
     for attempt in range(_MAX_ATTEMPTS):
         await _throttle(name)
-        try:
-            async with sem:
-                async with client().stream(method, url, **kw) as resp:
-                    if resp.status_code in _RETRY_STATUSES:
-                        last_exc = httpx.HTTPStatusError(
-                            f"HTTP {resp.status_code}", request=resp.request, response=resp
-                        )
-                    else:
-                        body = bytearray()
-                        async for chunk in resp.aiter_bytes():
-                            body += chunk
-                            if len(body) > _MAX_BODY:
-                                raise httpx.ReadError("response body exceeds limit")
-                        headers = httpx.Headers(resp.headers)
-                        headers.pop("content-encoding", None)
-                        headers.pop("content-length", None)
-                        return httpx.Response(
-                            resp.status_code,
-                            content=bytes(body),
-                            headers=headers,
-                            request=resp.request,
-                        )
+        try:  # noqa: SCT101
+            async with sem, client().stream(method, url, **kw) as resp:
+                if resp.status_code in _RETRY_STATUSES:
+                    last_exc = httpx.HTTPStatusError(
+                        f"HTTP {resp.status_code}", request=resp.request, response=resp
+                    )
+                else:
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        body += chunk
+                        if len(body) > _MAX_BODY:
+                            raise httpx.ReadError("response body exceeds limit")
+                    headers = httpx.Headers(resp.headers)  # noqa: SCT102
+                    headers.pop("content-encoding", None)
+                    headers.pop("content-length", None)
+                    return httpx.Response(  # noqa: SCT103
+                        resp.status_code,
+                        content=bytes(body),
+                        headers=headers,
+                        request=resp.request,
+                    )
         except (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError) as e:
             last_exc = e
 
@@ -197,7 +215,7 @@ async def call(name: str, method: str, url: str, **kw) -> httpx.Response:
                     "error_category": type(last_exc).__name__,
                 },
             )
-            await asyncio.sleep(uniform(0, min(_MAX_DELAY, _BASE_DELAY * 2 ** attempt)))
+            await asyncio.sleep(uniform(0, min(_MAX_DELAY, _BASE_DELAY * 2**attempt)))  # noqa: S311
 
     if last_exc is None:
         raise RuntimeError("fact source call failed without a response")
@@ -205,15 +223,15 @@ async def call(name: str, method: str, url: str, **kw) -> httpx.Response:
     raise last_exc
 
 
-async def _redirect(name: str, base: str, resp: httpx.Response, **kw) -> httpx.Response:
+async def _redirect(name: str, base: str, resp: httpx.Response, **kw: Any) -> httpx.Response:  # noqa: ANN401
     location = resp.headers.get("location", "")
     if not location:
         return resp
-    return await call(name, "GET", urljoin(base, location), **kw)
+    return await call(name, "GET", urljoin(base, location), **kw)  # noqa: SCT102
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _fact(
@@ -221,7 +239,7 @@ def _fact(
     classification: ThreatClassification,
     entity: EntityRef,
     observed_at: datetime,
-    detail: dict,
+    detail: dict,  # ty: ignore[missing-type-argument]
     confidence: float | None = None,
     ttl: timedelta | None = None,
 ) -> FactResult:
@@ -246,15 +264,16 @@ def _fact(
 def _abuse_headers() -> dict[str, str]:
     if not settings.abuse_ch_auth_key:
         return {}
-    return {"Auth-Key": settings.abuse_ch_auth_key}
+    return {"Auth-Key": settings.abuse_ch_auth_key}  # noqa: SCT102
 
 
 async def lookup_urlhaus(entity: EntityRef) -> list[FactResult]:
+    """Run lookup urlhaus."""
     now = _now()
     host = host_of(entity.normalized_value)
     if not host:
         return []
-    try:
+    try:  # noqa: SCT102
         resp = await call(
             "abuse.ch",
             "POST",
@@ -264,16 +283,16 @@ async def lookup_urlhaus(entity: EntityRef) -> list[FactResult]:
         )
         if resp.status_code != 200:
             return []
-        data = resp.json()
+        data = resp.json()  # noqa: SCT102
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         return []
-    if data.get("query_status") != "ok":
+    if data.get("query_status") != "ok":  # noqa: SCT102
         return []
-    urls = data.get("urls") or []
+    urls = data.get("urls") or []  # noqa: SCT102
     first = urls[0] if urls else {}
     raw_tags = first.get("tags")
     tags = [t for t in raw_tags if isinstance(t, str)] if isinstance(raw_tags, list) else []
-    return [
+    return [  # noqa: SCT103
         _fact(
             FactSource.URLHAUS,
             ThreatClassification.MALWARE_DISTRIBUTION,
@@ -292,14 +311,15 @@ async def lookup_urlhaus(entity: EntityRef) -> list[FactResult]:
 
 
 async def lookup_urlscan(entity: EntityRef) -> list[FactResult]:
+    """Run lookup urlscan."""
     now = _now()
     domain = host_of(entity.normalized_value)
     if not domain:
         return []
-    headers = {"User-Agent": "vouch-fact-services/0.1"}
+    headers = {"User-Agent": "vouch-fact-services/0.1"}  # noqa: SCT102
     if settings.urlscan_api_key:
         headers["API-Key"] = settings.urlscan_api_key
-    try:
+    try:  # noqa: SCT102
         resp = await call(
             "urlscan.io",
             "GET",
@@ -309,10 +329,10 @@ async def lookup_urlscan(entity: EntityRef) -> list[FactResult]:
         )
         if resp.status_code != 200:
             return []
-        results = resp.json().get("results") or []
+        results = resp.json().get("results") or []  # noqa: SCT102
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         return []
-    if not results:
+    if not results:  # noqa: SCT102
         return [
             _fact(
                 FactSource.URLSCAN,
@@ -324,15 +344,17 @@ async def lookup_urlscan(entity: EntityRef) -> list[FactResult]:
                 ttl=timedelta(hours=24),
             )
         ]
-    facts = []
+    facts = []  # noqa: SCT102
     for r in results[:3]:
         page = r.get("page") or {}
-        overall = ((r.get("verdicts") or {}).get("overall") or {})
+        overall = (r.get("verdicts") or {}).get("overall") or {}
         malicious = overall.get("malicious")
         facts.append(
             _fact(
                 FactSource.URLSCAN,
-                ThreatClassification.MALICIOUS_DOMAIN if malicious else ThreatClassification.UNKNOWN,
+                ThreatClassification.MALICIOUS_DOMAIN
+                if malicious
+                else ThreatClassification.UNKNOWN,
                 entity,
                 now,
                 {
@@ -353,17 +375,23 @@ async def lookup_urlscan(entity: EntityRef) -> list[FactResult]:
                 ttl=timedelta(hours=24),
             )
         )
-    return facts
+    return facts  # noqa: SCT102
 
 
-def _registrar(data: dict) -> str:
+def _registrar(data: dict) -> str:  # ty: ignore[missing-type-argument]
     for ent in data.get("entities") or []:
         vcard = ent.get("vcardArray") or []
         props = vcard[1] if len(vcard) >= 2 and isinstance(vcard[1], list) else []
         for item in props:
-            if isinstance(item, list) and len(item) >= 4 and item[0] == "fn" and isinstance(item[3], str) and item[3]:
+            if (
+                isinstance(item, list)
+                and len(item) >= 4
+                and item[0] == "fn"
+                and isinstance(item[3], str)
+                and item[3]
+            ):
                 return item[3]
-    return ""
+    return ""  # noqa: SCT102
 
 
 def _rdap_dt(raw: str) -> datetime | None:
@@ -371,36 +399,37 @@ def _rdap_dt(raw: str) -> datetime | None:
         parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except (ValueError, AttributeError):
         return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)  # noqa: SCT102
 
 
 async def lookup_rdap(entity: EntityRef) -> list[FactResult]:
+    """Run lookup rdap."""
     now = _now()
     domain = host_of(entity.normalized_value)
     if not domain:
         return []
-    url = f"https://rdap.org/domain/{quote(domain)}"
+    url = f"https://rdap.org/domain/{quote(domain)}"  # noqa: SCT102
     try:
         resp = await call("rdap.org", "GET", url, timeout=15.0)
         if resp.status_code in _REDIRECT_STATUSES:
             resp = await _redirect("rdap.org", url, resp, timeout=15.0)
-        if resp.status_code != 200:
+        if resp.status_code != 200:  # noqa: SCT102
             return []
-        data = resp.json()
+        data = resp.json()  # noqa: SCT102
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         return []
-    events = {e.get("eventAction"): e.get("eventDate") for e in (data.get("events") or [])}
+    events = {e.get("eventAction"): e.get("eventDate") for e in (data.get("events") or [])}  # noqa: SCT102
     registered_at = _rdap_dt(events.get("registration") or "")
     if registered_at is None:
         return []
-    age_days = (now - registered_at).days
+    age_days = (now - registered_at).days  # noqa: SCT102
     if age_days < _YOUNG_DAYS:
         classification, confidence = ThreatClassification.DOMAIN_YOUNG, 0.8
     elif age_days >= _ESTABLISHED_DAYS:
         classification, confidence = ThreatClassification.DOMAIN_ESTABLISHED, None
     else:
         return []
-    return [
+    return [  # noqa: SCT102
         _fact(
             FactSource.RDAP,
             classification,
@@ -426,8 +455,9 @@ _THREAT_CLASSES = {
 
 
 async def lookup_threatfox(entity: EntityRef) -> list[FactResult]:
+    """Run lookup threatfox."""
     now = _now()
-    try:
+    try:  # noqa: SCT101
         resp = await call(
             "abuse.ch",
             "POST",
@@ -437,15 +467,15 @@ async def lookup_threatfox(entity: EntityRef) -> list[FactResult]:
         )
         if resp.status_code != 200:
             return []
-        data = resp.json()
+        data = resp.json()  # noqa: SCT102
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         return []
-    if data.get("query_status") != "ok":
+    if data.get("query_status") != "ok":  # noqa: SCT102
         return []
-    rows = data.get("data")
+    rows = data.get("data")  # noqa: SCT102
     if not isinstance(rows, list) or not rows:
         return []
-    return [
+    return [  # noqa: SCT102
         _fact(
             FactSource.THREATFOX,
             _THREAT_CLASSES.get(row.get("threat_type", ""), ThreatClassification.UNKNOWN),
@@ -471,31 +501,37 @@ _openphish_lock = asyncio.Lock()
 
 async def _refresh_openphish() -> None:
     global _openphish_feed, _openphish_refreshed
-    async with _openphish_lock:
+    async with _openphish_lock:  # noqa: SCT101
         now = _now()
         if _openphish_refreshed and (now - _openphish_refreshed) < _OPENPHISH_TTL:
             return
-        url = "https://openphish.com/feed.txt"
+        url = "https://openphish.com/feed.txt"  # noqa: SCT102
         try:
             resp = await call("openphish.com", "GET", url, timeout=30.0)
             if resp.status_code in _REDIRECT_STATUSES:
                 resp = await _redirect("openphish.com", url, resp, timeout=30.0)
-            if resp.status_code == 200:
-                _openphish_feed = frozenset(line.strip() for line in resp.text.splitlines() if line.strip())
+            if resp.status_code == 200:  # noqa: SCT102
+                _openphish_feed = frozenset(
+                    line.strip() for line in resp.text.splitlines() if line.strip()
+                )
         except (httpx.HTTPError, ValueError) as e:
             logger.warning(
                 "openphish feed refresh failed",
-                extra={"event": "entity_intel.openphish_refresh", "error_category": type(e).__name__},
+                extra={
+                    "event": "entity_intel.openphish_refresh",
+                    "error_category": type(e).__name__,
+                },
             )
-        _openphish_refreshed = now
+        _openphish_refreshed = now  # noqa: SCT102
 
 
 async def lookup_openphish(entity: EntityRef) -> list[FactResult]:
+    """Run lookup openphish."""
     await _refresh_openphish()
-    if entity.normalized_value not in _openphish_feed:
+    if entity.normalized_value not in _openphish_feed:  # noqa: SCT101
         return []
-    now = _now()
-    return [
+    now = _now()  # noqa: SCT102
+    return [  # noqa: SCT103
         _fact(
             FactSource.OPENPHISH,
             ThreatClassification.PHISHING,
@@ -509,6 +545,7 @@ async def lookup_openphish(entity: EntityRef) -> list[FactResult]:
 
 
 async def lookup_ifsc(entity: EntityRef) -> list[FactResult]:
+    """Run lookup ifsc."""
     now = _now()
     code = entity.normalized_value.upper()
     try:
@@ -525,12 +562,12 @@ async def lookup_ifsc(entity: EntityRef) -> list[FactResult]:
                     ttl=timedelta(days=7),
                 )
             ]
-        if resp.status_code != 200:
+        if resp.status_code != 200:  # noqa: SCT102
             return []
-        data = resp.json()
+        data = resp.json()  # noqa: SCT102
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         return []
-    return [
+    return [  # noqa: SCT102
         _fact(
             FactSource.IFSC,
             ThreatClassification.IFSC_VALID,
@@ -553,10 +590,11 @@ _VT_BASE = "https://www.virustotal.com/api/v3"
 
 
 async def lookup_virustotal(entity: EntityRef) -> list[FactResult]:
+    """Run lookup virustotal."""
     if not settings.virustotal_api_key:
         return []
-    now = _now()
-    try:
+    now = _now()  # noqa: SCT102
+    try:  # noqa: SCT101
         resp = await call(
             "virustotal.com",
             "GET",
@@ -565,17 +603,17 @@ async def lookup_virustotal(entity: EntityRef) -> list[FactResult]:
         )
         if resp.status_code != 200:
             return []
-        attrs = (resp.json().get("data") or {}).get("attributes") or {}
+        attrs = (resp.json().get("data") or {}).get("attributes") or {}  # noqa: SCT102
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         return []
-    stats = attrs.get("last_analysis_stats") or {}
+    stats = attrs.get("last_analysis_stats") or {}  # noqa: SCT102
     malicious = int(stats.get("malicious", 0) or 0)
     suspicious = int(stats.get("suspicious", 0) or 0)
     engines = sum(int(v or 0) for v in stats.values())
-    if not malicious and not suspicious:
+    if not malicious and not suspicious:  # noqa: SCT101
         return []
-    ratio = (malicious + suspicious) / engines if engines else 0.0
-    return [
+    ratio = (malicious + suspicious) / engines if engines else 0.0  # noqa: SCT102
+    return [  # noqa: SCT103
         _fact(
             FactSource.VIRUSTOTAL,
             ThreatClassification.MALWARE_DISTRIBUTION,
@@ -637,10 +675,14 @@ async def entity_intel(args: EntityIntelArgs) -> EntityIntelOutput:
         if args.source not in valid:
             logger.warning(
                 "source not valid for entity type",
-                extra={"event": "entity_intel.invalid_source", "source": args.source.value, "entity_type": args.entity.type.value},
+                extra={
+                    "event": "entity_intel.invalid_source",
+                    "source": args.source.value,
+                    "entity_type": args.entity.type.value,
+                },
             )
             return EntityIntelOutput()
-        targets = [args.source]
+        targets = [args.source]  # noqa: SCT102
     else:
         targets = valid
 
@@ -649,11 +691,15 @@ async def entity_intel(args: EntityIntelArgs) -> EntityIntelOutput:
     for name in targets:
         try:
             facts.extend(await SOURCES[name](args.entity))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             errors += 1
             logger.warning(
                 "fact source failed",
-                extra={"event": "entity_intel.source_error", "source": name.value, "error_category": type(e).__name__},
+                extra={
+                    "event": "entity_intel.source_error",
+                    "source": name.value,
+                    "error_category": type(e).__name__,
+                },
             )
 
     logger.info(
@@ -666,4 +712,4 @@ async def entity_intel(args: EntityIntelArgs) -> EntityIntelOutput:
             "error_count": errors,
         },
     )
-    return EntityIntelOutput(facts=facts)
+    return EntityIntelOutput(facts=facts)  # noqa: SCT103

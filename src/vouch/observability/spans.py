@@ -4,7 +4,7 @@ A ``vouch.`` prefix: no convention covers an investigation engine. HTTP, DB and
 Redis spans are absent because ``opentelemetry-instrument`` emits those.
 """
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -52,21 +52,17 @@ ATTR_ENTRY_POINT = "vouch.entry_point"
 def span(
     name: str,
     attributes: dict[str, Any] | None = None,
-    context: Any = None,
-) -> Iterator[trace.Span]:
+    context: Any = None,  # noqa: ANN401
+) -> Generator[trace.Span]:
     """Start a span as the current one; ``context`` adopts a remote parent.
 
     Record exceptions and mark the span failed so manual spans behave like
     instrumented library spans.
     """
     tracer = trace.get_tracer(INSTRUMENTATION_NAME)
-    span_attributes = {
-        f"vouch.{key}": value for key, value in current_correlation().items()
-    }
+    span_attributes = {f"vouch.{key}": value for key, value in current_correlation().items()}
     span_attributes.update(attributes or {})
-    with tracer.start_as_current_span(
-        name, attributes=span_attributes, context=context
-    ) as active:
+    with tracer.start_as_current_span(name, attributes=span_attributes, context=context) as active:  # noqa: SCT101
         try:
             yield active
         except Exception as exc:

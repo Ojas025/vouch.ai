@@ -1,0 +1,29 @@
+repos:
+  - repo: local
+    hooks:
+      - id: quality-gates
+        name: Python quality gates
+        language: system
+        entry: just check
+        pass_filenames: false
+        always_run: true
+
+      - id: conventional-commit
+        name: Validate commit message
+        entry: uv run --locked cz check --commit-msg-file
+        language: system
+        stages: [commit-msg]
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+      - id: check-added-large-files
+      - id: check-case-conflict
+      - id: detect-private-key
+      - id: trailing-whitespace
+      - id: end-of-file-fixer

@@ -4,6 +4,7 @@ Captured at write time and replayed at publish: the relay is another process,
 so injecting its own span would trace the relay instead.
 """
 
+from collections.abc import Mapping
 from typing import Any
 
 from opentelemetry import context as otel_context
@@ -30,7 +31,7 @@ def capture_trace_context() -> dict[str, str]:
 
     carrier: dict[str, str] = {}
     _PROPAGATOR.inject(carrier)
-    return carrier
+    return carrier  # noqa: SCT103
 
 
 def inject_trace_context(body: dict[str, Any], carrier: dict[str, str]) -> dict[str, Any]:
@@ -41,10 +42,10 @@ def inject_trace_context(body: dict[str, Any], carrier: dict[str, str]) -> dict[
     for key in CARRIER_KEYS:
         if key in carrier:
             body[key] = carrier[key]
-    return body
+    return body  # noqa: SCT102
 
 
-def extract_trace_context(body: dict[str, Any]) -> Context:
+def extract_trace_context(body: Mapping[str, Any]) -> Context:
     """Rebuild the originating context, or empty for legacy or malformed events.
 
     ``body`` comes from a Redis message, so both keys are type- and length-checked:
@@ -57,4 +58,4 @@ def extract_trace_context(body: dict[str, Any]) -> Context:
     }
     if TRACEPARENT_KEY not in carrier:
         return otel_context.Context()
-    return _PROPAGATOR.extract(carrier=carrier)
+    return _PROPAGATOR.extract(carrier=carrier)  # noqa: SCT102

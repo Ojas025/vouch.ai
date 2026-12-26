@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+"""Provide the check module."""
+
 import pathlib
 import re
 import sys
@@ -10,12 +12,24 @@ if re.search(r"<(style|script)\b", text, re.I):
     bad.append("<style>/<script> is not rendered by GitHub")
 if re.search(r"<[^>]+\s(style|class)=", text, re.I):
     bad.append("style=/class= attributes are stripped")
-for tag in re.findall(r"<img\b[^>]*>", text):
-    if not re.search(r'\balt="[^"]+"', tag):
-        bad.append(f"img without alt: {tag}")
+bad.extend(
+    f"img without alt: {tag}"
+    for tag in re.findall(r"<img\b[^>]*>", text)
+    if not re.search(r'\balt="[^"]+"', tag)
+)
 refs = re.findall(r'(?:src|srcset|href)="([^"]+)"', text) + re.findall(r"\]\(([^)\s]+)", text)
-slug = lambda heading: re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
-anchors = set(re.findall(r'\bid="([^"]+)"', text)) | set(re.findall(r'<a name="([^"]+)"', text)) | {slug(h) for h in re.findall(r"^#+ (.+)$", text, re.M)}
+
+
+def slug(heading: str) -> str:
+    """Run slug."""
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+
+
+anchors = (
+    set(re.findall(r'\bid="([^"]+)"', text))
+    | set(re.findall(r'<a name="([^"]+)"', text))
+    | {slug(h) for h in re.findall(r"^#+ (.+)$", text, re.M)}
+)
 for reference in refs:
     if re.match(r"[a-z]+:", reference):
         continue
@@ -24,5 +38,5 @@ for reference in refs:
         bad.append(f"missing file: {file}")
     elif fragment and not fragment.startswith("gh-") and fragment not in anchors:
         bad.append(f"broken anchor: #{fragment}")
-print("\n".join(dict.fromkeys(bad)) or "OK")
+print("\n".join(dict.fromkeys(bad)) or "OK")  # noqa: T201
 sys.exit(1 if bad else 0)

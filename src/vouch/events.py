@@ -1,11 +1,17 @@
+"""Provide the events module."""
+
 from redis.asyncio.client import Redis
 from redis.exceptions import RedisError
 from redis.typing import EncodableT, FieldT
+
 from vouch.api.models import SSEEventEnvelope, SSEEventType
 from vouch.config import settings
 from vouch.ingestion import Channel
 
-async def publish_sse_event(redis: Redis, submission_id: str, channel: Channel, event_data: SSEEventEnvelope):
+
+async def publish_sse_event(
+    redis: Redis, submission_id: str, channel: Channel, event_data: SSEEventEnvelope
+) -> None:
     """Publish an SSE event to the submission stream and, for client-facing non-web events, the notifications stream."""
     is_terminal = event_data.event_type == SSEEventType.COMPLETED or (
         event_data.event_type == SSEEventType.FAILED
@@ -31,12 +37,7 @@ async def publish_sse_event(redis: Redis, submission_id: str, channel: Channel, 
         stream_key = f"vouch:events:{submission_id}"
 
         async with redis.pipeline() as pipe:
-            pipe.xadd(
-                stream_key,
-                fields=fields,
-                maxlen=1000,
-                approximate=True
-            )
+            pipe.xadd(stream_key, fields=fields, maxlen=1000, approximate=True)
             pipe.expire(stream_key, 3600)
             await pipe.execute()
 

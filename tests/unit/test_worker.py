@@ -1,9 +1,11 @@
+"""Provide the test worker module."""
+
 import asyncio
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Never
 from uuid import UUID
 
 import pytest
@@ -14,37 +16,49 @@ import vouch.worker as worker_module
 from vouch.agents.models import SynthesisOutput
 from vouch.api.models import SSEEventType
 from vouch.ingestion import Channel
-from vouch.investigation import ExecutionOutcome, InvestigationOutput, InvalidLease
+from vouch.investigation import ExecutionOutcome, InvalidLease, InvestigationOutput
 from vouch.lease import Lease
 from vouch.utils import uuid7
 from vouch.worker import LeaseAcquisitionFailed, Worker
 
 
 class FakeStream:
+    """Represent FakeStream."""
+
     def __init__(self) -> None:
+        """Initialize the   init   instance."""
         self.acked: list[tuple[str, str]] = []
         self.nacked: list[tuple[str, str]] = []
 
     async def ack(self, group_name: str, message_id: str) -> None:
+        """Implement the ack operation."""
         self.acked.append((group_name, message_id))
 
     async def nack(self, group_name: str, message_id: str) -> None:
+        """Implement the nack operation."""
         self.nacked.append((group_name, message_id))
 
 
 class FakeLeases:
+    """Represent FakeLeases."""
+
     def __init__(self, lease: Lease | None) -> None:
+        """Initialize the   init   instance."""
         self._lease = lease
 
     async def acquire(self, investigation_id: UUID, owner_id: UUID) -> Lease | None:
+        """Implement the acquire operation."""
         return self._lease
 
     async def renew(self, lease: Lease) -> Lease | None:
+        """Implement the renew operation."""
         return lease
 
 
 @dataclass
 class FakeInvestigationRecord:
+    """Represent FakeInvestigationRecord."""
+
     investigation_id: UUID
     submission_id: UUID
     payload: dict[str, Any]
@@ -69,10 +83,12 @@ def _make_worker(stream: FakeStream | None = None, leases: FakeLeases | None = N
         redis=object(),
         adapters={"whatsapp": object(), "telegram": object()},
     )
-    return Worker(ctx=ctx, graph=SimpleNamespace(), worker_id=uuid7())
+    return Worker(ctx=ctx, graph=SimpleNamespace(), worker_id=uuid7())  # noqa: SCT103  # ty: ignore[invalid-argument-type]
 
 
-def _make_output(submission_id: UUID, investigation_id: UUID, channel: Channel) -> InvestigationOutput:
+def _make_output(
+    submission_id: UUID, investigation_id: UUID, channel: Channel
+) -> InvestigationOutput:
     return InvestigationOutput(
         synthesis=SynthesisOutput(response="Looks risky", decision="risky"),
         submission_id=submission_id,
@@ -82,28 +98,36 @@ def _make_output(submission_id: UUID, investigation_id: UUID, channel: Channel) 
     )
 
 
-def _message(msg_id: str, submission_id: UUID, channel: str, recipient_id: str = "919999999999") -> tuple[str, dict[str, str]]:
+def _message(
+    msg_id: str, submission_id: UUID, channel: str, recipient_id: str = "919999999999"
+) -> tuple[str, dict[str, str]]:
     payload = {
         "submission_id": str(submission_id),
         "channel": channel,
         "recipient_id": recipient_id,
     }
-    return (msg_id, {"data": json.dumps(payload)})
+    return (msg_id, {"data": json.dumps(payload)})  # noqa: SCT103
 
 
 @pytest.mark.asyncio
 async def test_completed_non_web_job_sends_response_and_acks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test completed non web job sends response and acks."""
     stream = FakeStream()
     worker = _make_worker(stream=stream)
     sub_id, inv_id = uuid7(), uuid7()
     sent: list[tuple[UUID, str, Any]] = []
 
-    async def fake_send(session_factory, submission_id, text, adapter) -> None:
+    async def fake_send(
+        session_factory: Any,  # noqa: ANN401
+        submission_id: Any,  # noqa: ANN401
+        text: Any,  # noqa: ANN401
+        adapter: object,
+    ) -> None:
         sent.append((submission_id, text, adapter))
 
-    async def fake_process(message_id, event):
+    async def fake_process(message_id: Any, event: Any) -> Any:  # noqa: ANN401
         return ExecutionOutcome.COMPLETED, _make_output(sub_id, inv_id, Channel.WHATSAPP)
 
     monkeypatch.setattr(worker_module, "send_response_message", fake_send)
@@ -120,15 +144,21 @@ async def test_completed_non_web_job_sends_response_and_acks(
 async def test_completed_web_job_acks_without_sending_provider_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test completed web job acks without sending provider response."""
     stream = FakeStream()
     worker = _make_worker(stream=stream)
     sub_id, inv_id = uuid7(), uuid7()
     sent: list[Any] = []
 
-    async def fake_send(session_factory, submission_id, text, adapter) -> None:
+    async def fake_send(
+        session_factory: Any,  # noqa: ANN401
+        submission_id: Any,  # noqa: ANN401
+        text: Any,  # noqa: ANN401
+        adapter: object,
+    ) -> None:
         sent.append((submission_id, text, adapter))
 
-    async def fake_process(message_id, event):
+    async def fake_process(message_id: Any, event: Any) -> Any:  # noqa: ANN401
         return ExecutionOutcome.COMPLETED, _make_output(sub_id, inv_id, Channel.WEB)
 
     monkeypatch.setattr(worker_module, "send_response_message", fake_send)
@@ -145,11 +175,12 @@ async def test_completed_web_job_acks_without_sending_provider_response(
 async def test_retry_outcome_nacks_and_does_not_ack(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test retry outcome nacks and does not ack."""
     stream = FakeStream()
     worker = _make_worker(stream=stream)
     sub_id = uuid7()
 
-    async def fake_process(message_id, event):
+    async def fake_process(message_id: Any, event: Any) -> Any:  # noqa: ANN401
         return ExecutionOutcome.RETRY, None
 
     monkeypatch.setattr(worker, "process_job", fake_process)
@@ -164,15 +195,21 @@ async def test_retry_outcome_nacks_and_does_not_ack(
 async def test_dead_outcome_sends_failure_response_for_non_web_and_acks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test dead outcome sends failure response for non web and acks."""
     stream = FakeStream()
     worker = _make_worker(stream=stream)
     sub_id = uuid7()
     sent: list[tuple[UUID, str]] = []
 
-    async def fake_send(session_factory, submission_id, text, adapter) -> None:
+    async def fake_send(
+        session_factory: Any,  # noqa: ANN401
+        submission_id: Any,  # noqa: ANN401
+        text: Any,  # noqa: ANN401
+        adapter: object,
+    ) -> None:
         sent.append((submission_id, text))
 
-    async def fake_process(message_id, event):
+    async def fake_process(message_id: Any, event: Any) -> Any:  # noqa: ANN401
         return ExecutionOutcome.DEAD, None
 
     monkeypatch.setattr(worker_module, "send_response_message", fake_send)
@@ -190,14 +227,15 @@ async def test_dead_outcome_sends_failure_response_for_non_web_and_acks(
 async def test_malformed_queue_payload_is_acked_without_entering_processing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test malformed queue payload is acked without entering processing."""
     stream = FakeStream()
     worker = _make_worker(stream=stream)
     entered = False
 
-    async def fake_process(message_id, event):
+    async def fake_process(message_id: Any, event: Any) -> Any:  # noqa: ANN401
         nonlocal entered
         entered = True
-        return ExecutionOutcome.COMPLETED, None
+        return ExecutionOutcome.COMPLETED, None  # noqa: SCT103
 
     monkeypatch.setattr(worker, "process_job", fake_process)
 
@@ -212,10 +250,11 @@ async def test_malformed_queue_payload_is_acked_without_entering_processing(
 async def test_lease_loss_leaves_message_pending(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test lease loss leaves message pending."""
     stream = FakeStream()
     worker = _make_worker(stream=stream)
 
-    async def fake_process(message_id, event):
+    async def fake_process(message_id: Any, event: Any) -> Never:  # noqa: ANN401
         raise InvalidLease("lost")
 
     monkeypatch.setattr(worker, "process_job", fake_process)
@@ -230,10 +269,11 @@ async def test_lease_loss_leaves_message_pending(
 async def test_lease_acquisition_failure_leaves_message_pending(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test lease acquisition failure leaves message pending."""
     stream = FakeStream()
     worker = _make_worker(stream=stream)
 
-    async def fake_process(message_id, event):
+    async def fake_process(message_id: Any, event: Any) -> Never:  # noqa: ANN401
         raise LeaseAcquisitionFailed("busy")
 
     monkeypatch.setattr(worker, "process_job", fake_process)
@@ -249,8 +289,9 @@ async def test_lease_acquisition_failure_leaves_message_pending(
 async def test_processing_exception_converts_to_retry_or_dead_outcome(
     monkeypatch: pytest.MonkeyPatch, expected_outcome: ExecutionOutcome
 ) -> None:
+    """Run test processing exception converts to retry or dead outcome."""
     sub_id, inv_id = uuid7(), uuid7()
-    lease = Lease(inv_id, uuid7(), 1, datetime.now(timezone.utc) + timedelta(seconds=60))
+    lease = Lease(inv_id, uuid7(), 1, datetime.now(UTC) + timedelta(seconds=60))
     worker = _make_worker(leases=FakeLeases(lease))
     record = FakeInvestigationRecord(
         investigation_id=inv_id,
@@ -259,20 +300,25 @@ async def test_processing_exception_converts_to_retry_or_dead_outcome(
     )
     failure_calls: list[str] = []
 
-    async def fake_get_or_create(session_factory, submission_id):
+    async def fake_get_or_create(session_factory: Any, submission_id: Any) -> Any:  # noqa: ANN401
         return record, False
 
-    def fake_decode(payload):
+    def fake_decode(payload: Any) -> Any:  # noqa: ANN401
         return payload
 
-    async def fake_pipeline_run(**kwargs):
+    async def fake_pipeline_run(**kwargs: Any) -> Never:  # noqa: ANN401
         raise RuntimeError("boom")
 
-    async def fake_handle_failure(error, active_lease, retry_delay, session_factory):
+    async def fake_handle_failure(
+        error: Any,  # noqa: ANN401
+        active_lease: Any,  # noqa: ANN401
+        retry_delay: Any,  # noqa: ANN401
+        session_factory: object,
+    ) -> Any:  # noqa: ANN401
         failure_calls.append(error)
         return expected_outcome
 
-    async def fake_sse(*args, **kwargs):
+    async def fake_sse(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         return None
 
     monkeypatch.setattr(worker_module, "get_or_create_investigation", fake_get_or_create)
@@ -301,11 +347,12 @@ class _FakeCheckpointer(AsyncPostgresSaver):
 async def test_process_job_success_runs_full_orchestration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test process job success runs full orchestration."""
     sub_id, inv_id = uuid7(), uuid7()
-    lease = Lease(inv_id, uuid7(), 1, datetime.now(timezone.utc) + timedelta(seconds=60))
+    lease = Lease(inv_id, uuid7(), 1, datetime.now(UTC) + timedelta(seconds=60))
     checkpointer = _FakeCheckpointer()
     worker = _make_worker(leases=FakeLeases(lease))
-    worker.graph = SimpleNamespace(checkpointer=checkpointer)
+    worker.graph = SimpleNamespace(checkpointer=checkpointer)  # ty: ignore[invalid-assignment]
     record = FakeInvestigationRecord(
         investigation_id=inv_id,
         submission_id=sub_id,
@@ -315,18 +362,18 @@ async def test_process_job_success_runs_full_orchestration(
     sse_events: list[SSEEventType] = []
     completed: list[InvestigationOutput] = []
 
-    async def fake_get_or_create(session_factory, submission_id):
+    async def fake_get_or_create(session_factory: Any, submission_id: Any) -> Any:  # noqa: ANN401
         return record, False
 
-    async def fake_pipeline_run(**kwargs):
+    async def fake_pipeline_run(**kwargs: Any) -> Any:  # noqa: ANN401
         return expected
 
-    async def fake_complete(result, active_lease, session_factory):
+    async def fake_complete(result: Any, active_lease: Any, session_factory: object) -> Any:  # noqa: ANN401
         completed.append(result)
         return ExecutionOutcome.COMPLETED
 
-    async def fake_sse(redis, submission_id, channel, envelope):
-        sse_events.append(envelope.event_type)
+    async def fake_sse(redis: Any, submission_id: Any, channel: Any, envelope: object) -> None:  # noqa: ANN401
+        sse_events.append(envelope.event_type)  # ty: ignore[missing-attribute]
 
     monkeypatch.setattr(worker_module, "get_or_create_investigation", fake_get_or_create)
     monkeypatch.setattr(worker_module, "decode_submission_payload", lambda p: p)
@@ -348,6 +395,7 @@ async def test_process_job_success_runs_full_orchestration(
 async def test_process_job_returns_stored_result_for_completed_investigation_without_pipeline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test process job returns stored result for completed investigation without pipeline."""
     sub_id, inv_id = uuid7(), uuid7()
     stored = _make_output(sub_id, inv_id, Channel.WEB)
     worker = _make_worker()
@@ -360,13 +408,13 @@ async def test_process_job_returns_stored_result_for_completed_investigation_wit
     )
     pipeline_ran = False
 
-    async def fake_get_or_create(session_factory, submission_id):
+    async def fake_get_or_create(session_factory: Any, submission_id: Any) -> Any:  # noqa: ANN401
         return record, True
 
-    async def fake_pipeline_run(**kwargs):
+    async def fake_pipeline_run(**kwargs: Any) -> Any:  # noqa: ANN401
         nonlocal pipeline_ran
         pipeline_ran = True
-        return stored
+        return stored  # noqa: SCT103
 
     monkeypatch.setattr(worker_module, "get_or_create_investigation", fake_get_or_create)
     monkeypatch.setattr(worker_module, "decode_submission_payload", lambda p: p)
@@ -385,6 +433,7 @@ async def test_process_job_returns_stored_result_for_completed_investigation_wit
 async def test_process_job_returns_dead_without_running_pipeline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test process job returns dead without running pipeline."""
     sub_id, inv_id = uuid7(), uuid7()
     worker = _make_worker()
     record = FakeInvestigationRecord(
@@ -397,10 +446,10 @@ async def test_process_job_returns_dead_without_running_pipeline(
     )
     pipeline_ran = False
 
-    async def fake_get_or_create(session_factory, submission_id):
+    async def fake_get_or_create(session_factory: Any, submission_id: Any) -> Any:  # noqa: ANN401
         return record, True
 
-    async def fake_pipeline_run(**kwargs):
+    async def fake_pipeline_run(**kwargs: Any) -> None:  # noqa: ANN401
         nonlocal pipeline_ran
         pipeline_ran = True
 
@@ -421,6 +470,7 @@ async def test_process_job_returns_dead_without_running_pipeline(
 async def test_process_job_raises_when_lease_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test process job raises when lease unavailable."""
     sub_id, inv_id = uuid7(), uuid7()
     worker = _make_worker(leases=FakeLeases(None))
     record = FakeInvestigationRecord(
@@ -429,28 +479,27 @@ async def test_process_job_raises_when_lease_unavailable(
         payload={"event_id": 1, "message": "busy"},
     )
 
-    async def fake_get_or_create(session_factory, submission_id):
+    async def fake_get_or_create(session_factory: Any, submission_id: Any) -> Any:  # noqa: ANN401
         return record, False
 
     monkeypatch.setattr(worker_module, "get_or_create_investigation", fake_get_or_create)
     monkeypatch.setattr(worker_module, "decode_submission_payload", lambda p: p)
 
     with pytest.raises(LeaseAcquisitionFailed):
-        await worker.process_job(
-            "13-0", {"submission_id": str(sub_id), "channel": "whatsapp"}
-        )
+        await worker.process_job("13-0", {"submission_id": str(sub_id), "channel": "whatsapp"})
 
 
 @pytest.mark.asyncio
 async def test_process_job_cancels_pipeline_and_leaves_message_pending_on_lease_loss(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test process job cancels pipeline and leaves message pending on lease loss."""
     monkeypatch.setattr(lease_module, "RENEW_INTERVAL", timedelta(milliseconds=10))
     sub_id, inv_id = uuid7(), uuid7()
-    lease = Lease(inv_id, uuid7(), 1, datetime.now(timezone.utc) + timedelta(seconds=60))
+    lease = Lease(inv_id, uuid7(), 1, datetime.now(UTC) + timedelta(seconds=60))
 
     class _LosingLeases(FakeLeases):
-        async def renew(self, active_lease: Lease) -> Lease | None:
+        async def renew(self, active_lease: Lease) -> Lease | None:  # ty: ignore[lost-keyword-for-regular-parameter]
             return None
 
     stream = FakeStream()
@@ -462,18 +511,18 @@ async def test_process_job_cancels_pipeline_and_leaves_message_pending_on_lease_
     )
     cancelled = False
 
-    async def fake_get_or_create(session_factory, submission_id):
+    async def fake_get_or_create(session_factory: Any, submission_id: Any) -> Any:  # noqa: ANN401
         return record, False
 
-    async def slow_pipeline_run(**kwargs):
+    async def slow_pipeline_run(**kwargs: Any) -> None:  # noqa: ANN401
         nonlocal cancelled
-        try:
+        try:  # noqa: SCT101
             await asyncio.sleep(5)
         except asyncio.CancelledError:
             cancelled = True
             raise
 
-    async def fake_sse(*args, **kwargs):
+    async def fake_sse(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         return None
 
     monkeypatch.setattr(worker_module, "get_or_create_investigation", fake_get_or_create)

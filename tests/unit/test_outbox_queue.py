@@ -1,6 +1,8 @@
+"""Provide the test outbox queue module."""
+
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -16,6 +18,8 @@ from vouch.utils import uuid7
 
 @dataclass
 class SampleEvent:
+    """Represent SampleEvent."""
+
     submission_id: str
     channel: str
     recipient_id: str
@@ -29,10 +33,10 @@ class _FakePipeline:
     async def __aenter__(self) -> "_FakePipeline":
         return self
 
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:  # noqa: ANN401
         return False
 
-    def xadd(self, name: str, fields: dict[str, Any], **kwargs: Any) -> None:
+    def xadd(self, name: str, fields: dict[str, Any], **kwargs: Any) -> None:  # noqa: ANN401
         self._commands.append(("xadd", (name, fields), kwargs))
 
     def expire(self, name: str, seconds: int) -> None:
@@ -46,11 +50,14 @@ class _FakePipeline:
             elif cmd == "expire":
                 self._redis.expirations[args[0]] = args[1]
                 results.append(True)
-        return results
+        return results  # noqa: SCT102
 
 
 class FakeRedis:
+    """Represent FakeRedis."""
+
     def __init__(self) -> None:
+        """Initialize the   init   instance."""
         self.streams: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         self.groups: dict[str, set[str]] = {}
         self.acked: list[tuple[str, str, str]] = []
@@ -63,26 +70,29 @@ class FakeRedis:
         self.read_response: list[Any] = []
         self.autoclaim_pages: list[tuple[str, list[Any], list[str]]] = []
 
-    async def xadd(self, name: str, fields: dict[str, Any], **kwargs: Any) -> str:
+    async def xadd(self, name: str, fields: dict[str, Any], **kwargs: Any) -> str:  # noqa: ANN401
+        """Implement the xadd operation."""
         self._xadd_calls += 1
-        if self.xadd_error is not None:
-            if self.xadd_fail_on_call is None or self._xadd_calls == self.xadd_fail_on_call:
-                raise self.xadd_error
-        entries = self.streams.setdefault(name, [])
+        if self.xadd_error is not None and (  # noqa: SCT101
+            self.xadd_fail_on_call is None or self._xadd_calls == self.xadd_fail_on_call
+        ):
+            raise self.xadd_error
+        entries = self.streams.setdefault(name, [])  # noqa: SCT102
         msg_id = f"{len(entries) + 1}-0"
         entries.append((msg_id, fields))
-        return msg_id
+        return msg_id  # noqa: SCT103
 
     async def xgroup_create(
         self, name: str, groupname: str, id: str = "0", mkstream: bool = False
     ) -> bool:
+        """Implement the xgroup create operation."""
         if self.group_error is not None:
             raise self.group_error
-        groups = self.groups.setdefault(name, set())
+        groups = self.groups.setdefault(name, set())  # noqa: SCT102
         if groupname in groups:
             raise ResponseError("BUSYGROUP Consumer Group name already exists")
-        groups.add(groupname)
-        return True
+        groups.add(groupname)  # noqa: SCT102
+        return True  # noqa: SCT103
 
     async def xreadgroup(
         self,
@@ -92,13 +102,16 @@ class FakeRedis:
         count: int,
         block: int = 500,
     ) -> list[Any]:
+        """Implement the xreadgroup operation."""
         return self.read_response
 
     async def xack(self, name: str, groupname: str, message_id: str) -> int:
+        """Implement the xack operation."""
         self.acked.append((name, groupname, message_id))
         return 1
 
     async def xnack(self, name: str, groupname: str, state: str, message_id: str) -> int:
+        """Implement the xnack operation."""
         self.nacked.append((name, groupname, state, message_id))
         return 1
 
@@ -111,24 +124,28 @@ class FakeRedis:
         start_id: str,
         count: int = 10,
     ) -> tuple[str, list[Any], list[str]]:
+        """Implement the xautoclaim operation."""
         if self.autoclaim_pages:
             return self.autoclaim_pages.pop(0)
-        return ("0-0", [], [])
+        return ("0-0", [], [])  # noqa: SCT102
 
     def pipeline(self) -> _FakePipeline:
+        """Implement the pipeline operation."""
         return _FakePipeline(self)
 
 
 def _make_stream(fake_redis: FakeRedis, name: str = "vouch:jobs") -> EventStream:
     stream = EventStream.__new__(EventStream)
     stream.stream_name = name
-    stream.pool = None
-    stream.client = fake_redis
-    return stream
+    stream.pool = None  # ty: ignore[invalid-assignment]
+    stream.client = fake_redis  # ty: ignore[invalid-assignment]
+    return stream  # noqa: SCT103
 
 
 @dataclass
 class FakeOutboxRow:
+    """Represent FakeOutboxRow."""
+
     id: UUID
     submission_id: UUID
     channel: str
@@ -147,23 +164,27 @@ class _FakeOutboxResult:
 
 
 class FakeOutboxSession:
+    """Represent FakeOutboxSession."""
+
     def __init__(self, rows: list[tuple[FakeOutboxRow, str]]) -> None:
+        """Initialize the   init   instance."""
         self._rows = rows
         self.committed = False
 
-    async def execute(self, stmt: Any) -> _FakeOutboxResult:
-        pending = [
-            item for item in self._rows if item[0].status == "pending"
-        ]
+    async def execute(self, stmt: Any) -> _FakeOutboxResult:  # noqa: ANN401
+        """Implement the execute operation."""
+        pending = [item for item in self._rows if item[0].status == "pending"]
         pending.sort(key=lambda item: item[0].created_at)
-        return _FakeOutboxResult(pending[:10])
+        return _FakeOutboxResult(pending[:10])  # noqa: SCT103
 
     async def commit(self) -> None:
+        """Implement the commit operation."""
         self.committed = True
 
 
 @pytest.mark.asyncio
 async def test_produce_serializes_mapping_payload_as_json() -> None:
+    """Run test produce serializes mapping payload as json."""
     redis = FakeRedis()
     stream = _make_stream(redis)
 
@@ -177,6 +198,7 @@ async def test_produce_serializes_mapping_payload_as_json() -> None:
 
 @pytest.mark.asyncio
 async def test_produce_serializes_dataclass_payload_as_json() -> None:
+    """Run test produce serializes dataclass payload as json."""
     redis = FakeRedis()
     stream = _make_stream(redis)
 
@@ -192,6 +214,7 @@ async def test_produce_serializes_dataclass_payload_as_json() -> None:
 
 @pytest.mark.asyncio
 async def test_produce_adds_trace_context_without_losing_original_fields() -> None:
+    """Run test produce adds trace context without losing original fields."""
     redis = FakeRedis()
     stream = _make_stream(redis)
     carrier = {"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}
@@ -207,6 +230,7 @@ async def test_produce_adds_trace_context_without_losing_original_fields() -> No
 
 @pytest.mark.asyncio
 async def test_ensure_group_creates_missing_group_and_ignores_busygroup() -> None:
+    """Run test ensure group creates missing group and ignores busygroup."""
     redis = FakeRedis()
     stream = _make_stream(redis)
 
@@ -218,6 +242,7 @@ async def test_ensure_group_creates_missing_group_and_ignores_busygroup() -> Non
 
 @pytest.mark.asyncio
 async def test_ensure_group_propagates_non_busygroup_response_error() -> None:
+    """Run test ensure group propagates non busygroup response error."""
     redis = FakeRedis()
     redis.group_error = ResponseError("ERR syntax error")
     stream = _make_stream(redis)
@@ -228,6 +253,7 @@ async def test_ensure_group_propagates_non_busygroup_response_error() -> None:
 
 @pytest.mark.asyncio
 async def test_consume_returns_stream_messages() -> None:
+    """Run test consume returns stream messages."""
     redis = FakeRedis()
     expected = [("vouch:jobs", [("1-0", {"data": '{"submission_id":"sub-1"}'})])]
     redis.read_response = expected
@@ -240,6 +266,7 @@ async def test_consume_returns_stream_messages() -> None:
 
 @pytest.mark.asyncio
 async def test_ack_and_nack_record_expected_message_state() -> None:
+    """Run test ack and nack record expected message state."""
     redis = FakeRedis()
     stream = _make_stream(redis)
 
@@ -254,6 +281,7 @@ async def test_ack_and_nack_record_expected_message_state() -> None:
 async def test_recover_yields_eligible_messages_and_records_deleted_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test recover yields eligible messages and records deleted ids."""
     redis = FakeRedis()
     redis.autoclaim_pages = [
         ("1-0", [("1-0", {"data": "{}"})], ["0-5"]),
@@ -278,6 +306,7 @@ async def test_recover_yields_eligible_messages_and_records_deleted_ids(
 
 @pytest.mark.asyncio
 async def test_publish_outbox_publishes_only_pending_rows_in_order_with_sse_and_commit() -> None:
+    """Run test publish outbox publishes only pending rows in order with sse and commit."""
     redis = FakeRedis()
     stream = _make_stream(redis)
     sub_1, sub_2, sub_3 = uuid7(), uuid7(), uuid7()
@@ -288,7 +317,7 @@ async def test_publish_outbox_publishes_only_pending_rows_in_order_with_sse_and_
                 submission_id=sub_2,
                 channel="whatsapp",
                 status="pending",
-                created_at=datetime(2026, 1, 1, 12, 2, tzinfo=timezone.utc),
+                created_at=datetime(2026, 1, 1, 12, 2, tzinfo=UTC),
             ),
             "919999999999",
         ),
@@ -298,7 +327,7 @@ async def test_publish_outbox_publishes_only_pending_rows_in_order_with_sse_and_
                 submission_id=sub_1,
                 channel="web",
                 status="pending",
-                created_at=datetime(2026, 1, 1, 12, 1, tzinfo=timezone.utc),
+                created_at=datetime(2026, 1, 1, 12, 1, tzinfo=UTC),
             ),
             "web-user",
         ),
@@ -308,8 +337,8 @@ async def test_publish_outbox_publishes_only_pending_rows_in_order_with_sse_and_
                 submission_id=sub_3,
                 channel="telegram",
                 status="published",
-                created_at=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
-                published_at=datetime(2026, 1, 1, 12, 0, 5, tzinfo=timezone.utc),
+                created_at=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+                published_at=datetime(2026, 1, 1, 12, 0, 5, tzinfo=UTC),
             ),
             "tg-user",
         ),
@@ -338,6 +367,7 @@ async def test_publish_outbox_publishes_only_pending_rows_in_order_with_sse_and_
 
 @pytest.mark.asyncio
 async def test_publish_outbox_respects_batch_limit_of_ten() -> None:
+    """Run test publish outbox respects batch limit of ten."""
     redis = FakeRedis()
     stream = _make_stream(redis)
     rows = [
@@ -347,7 +377,7 @@ async def test_publish_outbox_respects_batch_limit_of_ten() -> None:
                 submission_id=uuid7(),
                 channel="web",
                 status="pending",
-                created_at=datetime(2026, 1, 1, 12, i, tzinfo=timezone.utc),
+                created_at=datetime(2026, 1, 1, 12, i, tzinfo=UTC),
             ),
             f"user-{i}",
         )
@@ -364,6 +394,7 @@ async def test_publish_outbox_respects_batch_limit_of_ten() -> None:
 
 @pytest.mark.asyncio
 async def test_publish_outbox_leaves_row_pending_and_does_not_commit_on_failure() -> None:
+    """Run test publish outbox leaves row pending and does not commit on failure."""
     redis = FakeRedis()
     redis.xadd_error = RuntimeError("redis down")
     stream = _make_stream(redis)
@@ -372,7 +403,7 @@ async def test_publish_outbox_leaves_row_pending_and_does_not_commit_on_failure(
         submission_id=uuid7(),
         channel="whatsapp",
         status="pending",
-        created_at=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
+        created_at=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
     )
     session = FakeOutboxSession([(row, "919999999999")])
 
@@ -388,6 +419,7 @@ async def test_publish_outbox_leaves_row_pending_and_does_not_commit_on_failure(
 async def test_publish_outbox_commits_published_row_even_when_sse_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Run test publish outbox commits published row even when sse fails."""
     import vouch.api.outbox as outbox_module
 
     redis = FakeRedis()
@@ -398,11 +430,11 @@ async def test_publish_outbox_commits_published_row_even_when_sse_fails(
         submission_id=sub_id,
         channel="whatsapp",
         status="pending",
-        created_at=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
+        created_at=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
     )
     session = FakeOutboxSession([(row, "919999999999")])
 
-    async def failing_sse(*args: Any, **kwargs: Any) -> None:
+    async def failing_sse(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401
         raise RuntimeError("sse unavailable")
 
     monkeypatch.setattr(outbox_module, "publish_sse_event", failing_sse)
@@ -423,6 +455,7 @@ async def test_publish_outbox_commits_published_row_even_when_sse_fails(
 
 @pytest.mark.asyncio
 async def test_publish_outbox_does_not_reselect_already_published_row() -> None:
+    """Run test publish outbox does not reselect already published row."""
     redis = FakeRedis()
     stream = _make_stream(redis)
     row = FakeOutboxRow(
@@ -430,7 +463,7 @@ async def test_publish_outbox_does_not_reselect_already_published_row() -> None:
         submission_id=uuid7(),
         channel="web",
         status="pending",
-        created_at=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
+        created_at=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
     )
     session = FakeOutboxSession([(row, "web-user")])
 
@@ -442,6 +475,7 @@ async def test_publish_outbox_does_not_reselect_already_published_row() -> None:
 
 @pytest.mark.asyncio
 async def test_publish_outbox_propagates_trace_context() -> None:
+    """Run test publish outbox propagates trace context."""
     redis = FakeRedis()
     stream = _make_stream(redis)
     carrier = {"traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"}
@@ -450,7 +484,7 @@ async def test_publish_outbox_propagates_trace_context() -> None:
         submission_id=uuid7(),
         channel="web",
         status="pending",
-        created_at=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
+        created_at=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
         trace_context=carrier,
     )
     session = FakeOutboxSession([(row, "web-user")])

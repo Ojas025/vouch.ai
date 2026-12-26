@@ -1,26 +1,34 @@
+"""Provide the docling module."""
+
+import asyncio
 import base64
 from dataclasses import dataclass
 from pathlib import Path
-
-from pydantic import BaseModel, Field
-from redis.asyncio.client import Redis
-from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
-from vouch.events import publish_sse_event
-from vouch.ingestion import AttachmentMetadata, Channel
-from vouch.config import settings
-from vouch.logger import get_logger
+from typing import Any
 
 from docling.document_converter import DocumentConverter
+from pydantic import BaseModel, Field
+from redis.asyncio.client import Redis
+
+from vouch.api.models import InvestigationStage, SSEEventEnvelope, SSEEventType
+from vouch.config import settings
+from vouch.events import publish_sse_event
+from vouch.ingestion import AttachmentMetadata, Channel
+from vouch.logger import get_logger
 
 logger = get_logger(__name__)
 
 
 class VLMExtraction(BaseModel):
+    """Represent VLMExtraction."""
+
     text: str = Field(default="", max_length=10000)
 
 
 @dataclass(frozen=True)
 class AttachmentExtraction:
+    """Represent AttachmentExtraction."""
+
     text: str
     status: str
     used_vlm: bool = False
@@ -29,7 +37,9 @@ class AttachmentExtraction:
 
 vlm_client = None
 
-def parse_attachments(attachments: list[AttachmentMetadata]):
+
+def parse_attachments(attachments: list[AttachmentMetadata]) -> Any:  # noqa: ANN401
+    """Run parse attachments."""
     converter = DocumentConverter()
     combined_text = ""
 
@@ -38,7 +48,7 @@ def parse_attachments(attachments: list[AttachmentMetadata]):
             try:
                 result = converter.convert(attachment.file_path)
                 combined_text += f"\n{result.document.export_to_markdown()}"
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001
                 logger.warning(
                     "Attachment parsing failed",
                     extra={
@@ -49,12 +59,19 @@ def parse_attachments(attachments: list[AttachmentMetadata]):
                 )
 
         else:
-            logger.warning("Attachment has no file path", extra={"event": "attachment.path_missing", "component": "docling", "file_name": attachment.file_name})
+            logger.warning(
+                "Attachment has no file path",
+                extra={
+                    "event": "attachment.path_missing",
+                    "component": "docling",
+                    "file_name": attachment.file_name,
+                },
+            )
 
     return combined_text
 
 
-async def parse_attachments_with_fallback(
+async def parse_attachments_with_fallback(  # noqa: C901
     attachments: list[AttachmentMetadata],
     redis: Redis | None = None,
     submission_id: str | None = None,
@@ -62,6 +79,7 @@ async def parse_attachments_with_fallback(
     channel: Channel | None = None,
     recipient_id: str | None = None,
 ) -> list[AttachmentExtraction]:
+    """Run parse attachments with fallback."""
     converter = DocumentConverter()
     extracted: list[AttachmentExtraction] = []
 
@@ -82,7 +100,11 @@ async def parse_attachments_with_fallback(
                     event_type=SSEEventType.ARTIFACT_PROGRESS,
                     stage=InvestigationStage.ARTIFACTS,
                     message=f"Reading {file_label}…",
-                    details={"artifact_id": attachment.artifact_id, "status": "parsing", "used_vlm": False},
+                    details={
+                        "artifact_id": attachment.artifact_id,
+                        "status": "parsing",
+                        "used_vlm": False,
+                    },
                     recipient=recipient_id,
                 ),
             )
@@ -90,7 +112,7 @@ async def parse_attachments_with_fallback(
         try:
             result = converter.convert(attachment.file_path)
             text = result.document.export_to_markdown()
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             logger.warning(
                 "Attachment parsing failed",
                 extra={
@@ -100,7 +122,7 @@ async def parse_attachments_with_fallback(
                 },
             )
             extracted.append(AttachmentExtraction("", "failed", error=type(error).__name__))
-            if redis is not None and submission_id is not None and channel is not None:
+            if redis is not None and submission_id is not None and channel is not None:  # noqa: SCT101
                 await publish_sse_event(
                     redis,
                     submission_id,
@@ -111,11 +133,15 @@ async def parse_attachments_with_fallback(
                         event_type=SSEEventType.ARTIFACT_PROGRESS,
                         stage=InvestigationStage.ARTIFACTS,
                         message=f"Couldn't read {file_label}.",
-                        details={"artifact_id": attachment.artifact_id, "status": "failed", "used_vlm": False},
+                        details={
+                            "artifact_id": attachment.artifact_id,
+                            "status": "failed",
+                            "used_vlm": False,
+                        },
                         recipient=recipient_id,
                     ),
                 )
-            continue
+            continue  # noqa: SCT102
 
         if (
             attachment.mime_type in {"application/pdf", "image/png", "image/jpeg"}
@@ -132,15 +158,19 @@ async def parse_attachments_with_fallback(
                         event_type=SSEEventType.ARTIFACT_PROGRESS,
                         stage=InvestigationStage.ARTIFACTS,
                         message=f"Taking a closer visual look at {file_label}…",
-                        details={"artifact_id": attachment.artifact_id, "status": "parsing", "used_vlm": True},
+                        details={
+                            "artifact_id": attachment.artifact_id,
+                            "status": "parsing",
+                            "used_vlm": True,
+                        },
                         recipient=recipient_id,
                     ),
                 )
-            try:
+            try:  # noqa: SCT102
                 fallback = await _extract_with_vlm(attachment)
                 if fallback.strip():
                     extracted.append(AttachmentExtraction(fallback, "processed", used_vlm=True))
-                    if redis is not None and submission_id is not None and channel is not None:
+                    if redis is not None and submission_id is not None and channel is not None:  # noqa: SCT101
                         await publish_sse_event(
                             redis,
                             submission_id,
@@ -151,12 +181,16 @@ async def parse_attachments_with_fallback(
                                 event_type=SSEEventType.ARTIFACT_PROGRESS,
                                 stage=InvestigationStage.ARTIFACTS,
                                 message=f"Finished reading {file_label}.",
-                                details={"artifact_id": attachment.artifact_id, "status": "processed", "used_vlm": True},
+                                details={
+                                    "artifact_id": attachment.artifact_id,
+                                    "status": "processed",
+                                    "used_vlm": True,
+                                },
                                 recipient=recipient_id,
                             ),
                         )
-                    continue
-            except Exception as error:
+                    continue  # noqa: SCT102
+            except Exception as error:  # noqa: BLE001
                 logger.warning(
                     "VLM attachment fallback failed",
                     extra={
@@ -165,14 +199,16 @@ async def parse_attachments_with_fallback(
                         "error_category": type(error).__name__,
                     },
                 )
-                extracted.append(AttachmentExtraction(text, "incomplete", error=type(error).__name__))
+                extracted.append(
+                    AttachmentExtraction(text, "incomplete", error=type(error).__name__)
+                )
                 continue
 
             extracted.append(AttachmentExtraction(text, "incomplete"))
             continue
 
         extracted.append(AttachmentExtraction(text, "processed"))
-        if redis is not None and submission_id is not None and channel is not None:
+        if redis is not None and submission_id is not None and channel is not None:  # noqa: SCT101
             await publish_sse_event(
                 redis,
                 submission_id,
@@ -183,7 +219,11 @@ async def parse_attachments_with_fallback(
                     event_type=SSEEventType.ARTIFACT_PROGRESS,
                     stage=InvestigationStage.ARTIFACTS,
                     message=f"Finished reading {file_label}.",
-                    details={"artifact_id": attachment.artifact_id, "status": "processed", "used_vlm": False},
+                    details={
+                        "artifact_id": attachment.artifact_id,
+                        "status": "processed",
+                        "used_vlm": False,
+                    },
                     recipient=recipient_id,
                 ),
             )
@@ -193,8 +233,9 @@ async def parse_attachments_with_fallback(
 
 async def _extract_with_vlm(attachment: AttachmentMetadata) -> str:
     global vlm_client
-    if vlm_client is None:
+    if vlm_client is None:  # noqa: SCT101
         from langchain_core.messages import HumanMessage
+
         from vouch.agents.llm import Capability, LLMClient, LLMProfile
 
         vlm_client = LLMClient(
@@ -219,16 +260,24 @@ async def _extract_with_vlm(attachment: AttachmentMetadata) -> str:
         if block_type == "image_url"
         else {"type": block_type, "file": {"file_data": data_uri, "filename": attachment.file_name}}
     )
-    response = await vlm_client.ainvoke([
-        HumanMessage(content=[
-            {"type": "text", "text": "Extract relevant text and visible facts from this artifact."},
-            block,
-        ])
-    ])
-    return response.text if isinstance(response, VLMExtraction) else str(response)
+    response = await vlm_client.ainvoke(
+        [
+            HumanMessage(
+                content=[
+                    {
+                        "type": "text",
+                        "text": "Extract relevant text and visible facts from this artifact.",
+                    },
+                    block,
+                ]
+            )
+        ]
+    )
+    return response.text if isinstance(response, VLMExtraction) else str(response)  # noqa: SCT103
 
 
 async def _read_bytes(path: Path | None) -> bytes:
     if path is None:
         raise ValueError("attachment path missing")
-    return path.read_bytes()
+
+    return await asyncio.to_thread(path.read_bytes)

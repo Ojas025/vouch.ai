@@ -8,16 +8,18 @@ import pytest
 from vouch.api import server
 
 
-async def fetch_prompts() -> list[dict]:
+async def fetch_prompts() -> list[dict]:  # ty: ignore[missing-type-argument]
+    """Run fetch prompts."""
     transport = httpx.ASGITransport(app=server.app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/v1/dev/agents/prompts")
         assert response.status_code == 200
-        return response.json()
+        return response.json()  # noqa: SCT103
 
 
 @pytest.mark.asyncio
-async def test_lists_every_agent_prompt():
+async def test_lists_every_agent_prompt() -> None:
+    """Run test lists every agent prompt."""
     prompts = await fetch_prompts()
     roles = {prompt["role"] for prompt in prompts}
 
@@ -26,7 +28,8 @@ async def test_lists_every_agent_prompt():
 
 
 @pytest.mark.asyncio
-async def test_prompt_entries_carry_role_name_version_and_content():
+async def test_prompt_entries_carry_role_name_version_and_content() -> None:
+    """Run test prompt entries carry role name version and content."""
     prompts = await fetch_prompts()
 
     assert prompts, "expected at least one prompt"
@@ -40,7 +43,8 @@ async def test_prompt_entries_carry_role_name_version_and_content():
 
 
 @pytest.mark.asyncio
-async def test_display_names_read_as_titles():
+async def test_display_names_read_as_titles() -> None:
+    """Run test display names read as titles."""
     prompts = {prompt["role"]: prompt["display_name"] for prompt in await fetch_prompts()}
 
     assert prompts["orchestrator"] == "Orchestrator"

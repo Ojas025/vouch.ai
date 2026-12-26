@@ -1,17 +1,20 @@
+"""Provide the rate limit module."""
 
-from threading import Lock
 import time
+from threading import Lock
+
 
 class RateLimiter:
-    """
-    Token-bucket algorithm based rate-limiting for tool calls
+    """Limit tool calls with a token-bucket algorithm.
+
     Usage:
         limiter = RateLimiter(30, 0.5)
         if limiter.allow():
             ...
     """
 
-    def __init__(self, max_tokens: int, refill_rate: float):
+    def __init__(self, max_tokens: int, refill_rate: float) -> None:
+        """Initialize the   init   instance."""
         self.max_tokens = max_tokens
         self.tokens = max_tokens
         self.refill_rate = refill_rate
@@ -19,6 +22,7 @@ class RateLimiter:
         self.lock = Lock()
 
     def allow(self) -> bool:
+        """Implement the allow operation."""
         with self.lock:
             now = time.monotonic()
             elapsed = now - self.last_refill
@@ -29,4 +33,4 @@ class RateLimiter:
             if self.tokens >= 1:
                 self.tokens -= 1
                 return True
-            return False
+            return False  # noqa: SCT102

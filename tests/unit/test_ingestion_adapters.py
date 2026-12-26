@@ -1,4 +1,6 @@
-from datetime import datetime, timezone
+"""Provide the test ingestion adapters module."""
+
+from datetime import UTC, datetime
 
 import pytest
 
@@ -7,7 +9,7 @@ from vouch.preprocessing.adapter import adapt
 from vouch.preprocessing.models import Modality
 
 
-def _whatsapp_payload(message: dict) -> dict:
+def _whatsapp_payload(message: dict) -> dict:  # ty: ignore[missing-type-argument]
     return {
         "object": "whatsapp_business_account",
         "entry": [
@@ -31,11 +33,12 @@ def _whatsapp_payload(message: dict) -> dict:
     }
 
 
-def _telegram_payload(message: dict) -> dict:
+def _telegram_payload(message: dict) -> dict:  # ty: ignore[missing-type-argument]
     return {"update_id": 1001, "message": message}
 
 
 def test_adapt_valid_web_payload() -> None:
+    """Run test adapt valid web payload."""
     payload = {
         "event_id": 42,
         "message": "Check this link",
@@ -52,7 +55,7 @@ def test_adapt_valid_web_payload() -> None:
 
     msg = adapt("web", "sub-web", "inv-web", payload)
 
-    assert msg.channel is Channel.WEB
+    assert msg.channel is Channel.WEB  # noqa: SCT201
     assert msg.provider == "web"
     assert msg.submission_id == "sub-web"
     assert msg.investigation_id == "inv-web"
@@ -65,6 +68,7 @@ def test_adapt_valid_web_payload() -> None:
 
 
 def test_adapt_valid_whatsapp_text_payload() -> None:
+    """Run test adapt valid whatsapp text payload."""
     payload = _whatsapp_payload(
         {
             "from": "919999999999",
@@ -84,11 +88,12 @@ def test_adapt_valid_whatsapp_text_payload() -> None:
     assert msg.sender_id == "919999999999"
     assert msg.recipient_id == "15550001111"
     assert msg.gateway_account_id == 987654
-    assert msg.sent_at == datetime.fromtimestamp(1700000000, tz=timezone.utc)
+    assert msg.sent_at == datetime.fromtimestamp(1700000000, tz=UTC)
     assert msg.forwarded_origin is None
 
 
 def test_adapt_whatsapp_caption_media_and_forwarded_origin() -> None:
+    """Run test adapt whatsapp caption media and forwarded origin."""
     payload = _whatsapp_payload(
         {
             "from": "919999999999",
@@ -123,6 +128,7 @@ def test_adapt_whatsapp_caption_media_and_forwarded_origin() -> None:
 
 
 def test_adapt_valid_telegram_text_payload() -> None:
+    """Run test adapt valid telegram text payload."""
     payload = _telegram_payload(
         {
             "message_id": 7,
@@ -142,10 +148,11 @@ def test_adapt_valid_telegram_text_payload() -> None:
     assert msg.sender_id == "111"
     assert msg.recipient_id == "222"
     assert msg.gateway_account_id == 222
-    assert msg.sent_at == datetime.fromtimestamp(1700000200, tz=timezone.utc)
+    assert msg.sent_at == datetime.fromtimestamp(1700000200, tz=UTC)
 
 
 def test_adapt_telegram_photo_document_and_forwarded_origin() -> None:
+    """Run test adapt telegram photo document and forwarded origin."""
     payload = _telegram_payload(
         {
             "message_id": 8,
@@ -180,6 +187,7 @@ def test_adapt_telegram_photo_document_and_forwarded_origin() -> None:
 
 
 def test_adapt_rejects_unsupported_channel() -> None:
+    """Run test adapt rejects unsupported channel."""
     with pytest.raises(ValueError, match="unsupported channel"):
         adapt("sms", "sub-1", "inv-1", {"message": "hi"})
 
@@ -217,7 +225,9 @@ def test_adapt_rejects_unsupported_channel() -> None:
     ],
 )
 def test_adapt_rejects_malformed_payloads_and_invalid_timestamps(
-    channel: str, payload: dict
+    channel: str,
+    payload: dict,  # ty: ignore[missing-type-argument]
 ) -> None:
+    """Run test adapt rejects malformed payloads and invalid timestamps."""
     with pytest.raises(ValueError):
         adapt(channel, "sub-bad", "inv-bad", payload)

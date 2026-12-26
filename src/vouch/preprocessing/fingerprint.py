@@ -1,5 +1,4 @@
-"""
-Approximate similarity search for deduplication where exact hashing (SHA-256/MD5) fail
+"""Approximate similarity search for deduplication where exact hashing (SHA-256/MD5) fail.
 
 1. Shingling
 2. Define vocab

@@ -6,6 +6,7 @@ from vouch.telemetry import setup_telemetry
 
 
 def initialize_observability() -> None:
+    """Run initialize observability."""
     configure_logging()
     setup_telemetry()
     setup_metrics()
